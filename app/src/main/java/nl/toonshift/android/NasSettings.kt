@@ -48,6 +48,11 @@ import java.util.Date
 import java.util.Locale
 
 class NasAlertsActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        resumeNasListening()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { ToonTheme { NasSettings() } }
@@ -94,13 +99,15 @@ class NasAlertsActivity : ComponentActivity() {
                 val next = Toon("nas","NAS",config.url,config.pin,config.key,"")
                 if (next != saved) {
                     alertVault().save(listOf(next))
+                    stopService(Intent(this,NasAlertService::class.java))
                     prefs.edit().remove("cursor").remove("cursor-time").apply()
                 }
                 saved = next
                 address = next.host
                 pairing = ""
                 editConnection = false
-                startForegroundService(Intent(this,NasAlertService::class.java))
+                prefs.edit().putBoolean(NAS_LISTENING, true).apply()
+                resumeNasListening()
                 message = tr("Connecting to your NAS.","Verbinden met je NAS.")
             } catch (_: Exception) {
                 message = tr("Check the pairing text and HTTPS address.","Controleer de koppeltekst en het HTTPS-adres.")
@@ -141,6 +148,8 @@ class NasAlertsActivity : ComponentActivity() {
                                 else start()
                             }) { Text(tr("Start listening","Luisteren starten")) }
                             OutlinedButton(onClick = {
+                                prefs.edit().putBoolean(NAS_LISTENING, false)
+                                    .putString("status", "Alerts are off.").apply()
                                 stopService(Intent(this@NasAlertsActivity,NasAlertService::class.java))
                                 message = tr("Alerts stopped.","Meldingen gestopt.")
                             }) { Text(tr("Stop","Stop")) }

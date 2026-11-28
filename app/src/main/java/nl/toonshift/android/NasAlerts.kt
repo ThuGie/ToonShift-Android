@@ -13,10 +13,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.media.RingtoneManager
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -53,6 +57,21 @@ import javax.net.ssl.X509TrustManager
 
 internal fun Context.alertVault() = Vault(this, "nas-alert-config", "toonshift-nas-alert-v1")
 internal fun Context.alertPrefs() = getSharedPreferences("nas-alert-status", Context.MODE_PRIVATE)
+
+internal const val NAS_LISTENING = "nas-listening-enabled"
+
+internal fun Activity.resumeNasListening() {
+    val prefs = alertPrefs()
+    if (prefs.contains(NAS_LISTENING) && !prefs.getBoolean(NAS_LISTENING, false)) return
+    if (runCatching { alertVault().load().singleOrNull() }.getOrNull() == null) return
+    if (!prefs.contains(NAS_LISTENING)) {
+        // Carry over existing pairings, including the previous explicit Stop state.
+        val enabled = prefs.getString("status", null) != "Alerts are off."
+        prefs.edit().putBoolean(NAS_LISTENING, enabled).apply()
+        if (!enabled) return
+    }
+    startForegroundService(Intent(this, NasAlertService::class.java))
+}
 
 private fun TextToSpeech.offlineVoices(): List<Voice> =
     voices.orEmpty().filter { !it.isNetworkConnectionRequired &&
@@ -160,7 +179,10 @@ class NasAlertService : Service() {
     private val alertCall = AtomicReference<Call?>()
     private val connectivity get() = getSystemService(ConnectivityManager::class.java)
     private var watchingNetwork = false
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    private val networkCallback = NetworkWatcher()
+    private val transportCallback = NetworkWatcher()
+
+    private inner class NetworkWatcher : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = reconnect()
         override fun onLost(network: Network) = reconnect()
 
@@ -174,7 +196,11 @@ class NasAlertService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (worker?.isAlive == true) return START_NOT_STICKY
+        if (!alertPrefs().getBoolean(NAS_LISTENING, false)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (worker?.isAlive == true) return START_STICKY
         val serviceChannel = NotificationChannel("nas-link", "ToonShift NAS connection", NotificationManager.IMPORTANCE_LOW)
         val ringChannel = NotificationChannel("nas-rings", "ToonShift incoming alerts", NotificationManager.IMPORTANCE_HIGH).apply {
             enableVibration(true)
@@ -185,10 +211,17 @@ class NasAlertService : Service() {
         startForeground(18080, linkNotification("Connecting to your NAS"))
         if (!watchingNetwork) {
             connectivity.registerDefaultNetworkCallback(networkCallback)
+            // Tailscale may stay the default network while its underlying connection changes.
+            connectivity.registerNetworkCallback(NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .build(), transportCallback)
             watchingNetwork = true
         }
         worker = Thread({ listen() }, "toonshift-nas-alerts").also { it.start() }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun settingsIntent() = PendingIntent.getActivity(this, 0,
@@ -223,15 +256,13 @@ class NasAlertService : Service() {
             val request = Request.Builder().url(route).header("Authorization","Bearer ${config.key}").build()
             val call = client.newCall(request)
             alertCall.set(call)
+            var authRejected = false
             try {
                 if (Thread.currentThread().isInterrupted) return
                 if (network != networkGeneration.get()) continue
                 call.execute().use { response ->
                     if (Thread.currentThread().isInterrupted) return
-                    if (response.code == 401) {
-                        updateConnection("NAS access revoked. Pair again in Devices.")
-                        return
-                    }
+                    authRejected = response.code == 401
                     check(response.isSuccessful)
                     alertPrefs().edit().putLong("last-check",System.currentTimeMillis()).apply()
                     val body = JSONObject(response.body?.string().orEmpty())
@@ -260,7 +291,9 @@ class NasAlertService : Service() {
             } catch (_: Exception) {
                 if (network != networkGeneration.get()) continue
                 failures = (failures + 1).coerceAtMost(5)
-                updateConnection("NAS unavailable. Check Tailscale or the HTTPS certificate.")
+                updateConnection(if (authRejected)
+                    "NAS rejected access. Retrying; check the pairing if this continues."
+                    else "NAS unavailable. Retrying automatically.")
             } finally {
                 alertCall.compareAndSet(call, null)
             }
@@ -301,10 +334,15 @@ class NasAlertService : Service() {
     }
 
     override fun onDestroy() {
-        if (watchingNetwork) connectivity.unregisterNetworkCallback(networkCallback)
+        if (watchingNetwork) {
+            connectivity.unregisterNetworkCallback(networkCallback)
+            connectivity.unregisterNetworkCallback(transportCallback)
+        }
         worker?.interrupt()
         alertCall.getAndSet(null)?.cancel()
-        alertPrefs().edit().putString("status","Alerts are off.").apply()
+        val prefs = alertPrefs()
+        prefs.edit().putString("status", if (prefs.getBoolean(NAS_LISTENING, false))
+            "Listener restarting." else "Alerts are off.").apply()
         super.onDestroy()
     }
 }
@@ -325,6 +363,7 @@ class NasAlertAnswerActivity : Activity() {
     private val speechLanguage get() = Locale.getDefault().language
     private var speaking = false
     private var voicePlayer: android.media.MediaPlayer? = null
+    private var voiceBoost: LoudnessEnhancer? = null
     private var voiceFile: java.io.File? = null
     @Volatile private var playbackGeneration = 0
     private val voiceCall = AtomicReference<Call?>()
@@ -345,6 +384,7 @@ class NasAlertAnswerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         alert = intent.getStringExtra("text").orEmpty()
         getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra("notification",-1))
         val outgoing = intent.getBooleanExtra("outgoing",false)
@@ -495,6 +535,8 @@ class NasAlertAnswerActivity : Activity() {
             voiceCall.getAndSet(null)?.cancel()
         }
         voicePending = false
+        voiceBoost?.release()
+        voiceBoost = null
         voicePlayer?.release()
         voicePlayer = null
         voiceFile?.delete()
@@ -575,10 +617,15 @@ class NasAlertAnswerActivity : Activity() {
                     val player = android.media.MediaPlayer()
                     voicePlayer = player
                     player.setAudioAttributes(AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     player.setDataSource(file.absolutePath)
-                    player.setOnPreparedListener { if (active && voicePlayer === player) it.start() }
+                    player.setOnPreparedListener {
+                        if (active && voicePlayer === player) {
+                            voiceBoost = neuralLoudness(it.audioSessionId)
+                            it.start()
+                        }
+                    }
                     player.setOnCompletionListener {
                         stopVoice()
                         voiceFinished()
@@ -590,6 +637,19 @@ class NasAlertAnswerActivity : Activity() {
         }.start()
     }
 
+    private fun neuralLoudness(session: Int): LoudnessEnhancer? =
+        runCatching {
+            val effect = LoudnessEnhancer(session)
+            try {
+                effect.setTargetGain(600)
+                check(effect.setEnabled(true) == android.media.audiofx.AudioEffect.SUCCESS)
+                effect
+            } catch (error: Exception) {
+                effect.release()
+                throw error
+            }
+        }.getOrNull()
+
     private fun playPcm(source: okio.BufferedSource, generation: Int) {
         val rate = 24_000
         val channels = AudioFormat.CHANNEL_OUT_MONO
@@ -598,13 +658,14 @@ class NasAlertAnswerActivity : Activity() {
         check(capacity > 0)
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
                 .setChannelMask(channels).setEncoding(encoding).build())
             .setBufferSizeInBytes(capacity)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        val boost = neuralLoudness(track.audioSessionId)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 track.setStartThresholdInFrames(minOf(track.bufferSizeInFrames, rate / 25))
@@ -639,6 +700,7 @@ class NasAlertAnswerActivity : Activity() {
                 Thread.sleep(20)
             }
         } finally {
+            boost?.release()
             track.release()
         }
     }

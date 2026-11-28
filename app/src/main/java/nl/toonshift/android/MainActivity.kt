@@ -43,6 +43,11 @@ class PortraitScanner : CaptureActivity()
 class MainActivity : ComponentActivity() {
     private val pairing: PairingViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        resumeNasListening()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
