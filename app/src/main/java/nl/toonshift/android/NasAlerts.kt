@@ -12,6 +12,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.Network
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
@@ -29,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
@@ -39,7 +44,10 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Locale
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
@@ -147,10 +155,26 @@ internal data class AlertConfig(val url: String, val key: String, val pin: Strin
 
 class NasAlertService : Service() {
     private var worker: Thread? = null
+    private val networkWake = Semaphore(0)
+    private val networkGeneration = AtomicInteger()
+    private val alertCall = AtomicReference<Call?>()
+    private val connectivity get() = getSystemService(ConnectivityManager::class.java)
+    private var watchingNetwork = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = reconnect()
+        override fun onLost(network: Network) = reconnect()
+
+        private fun reconnect() {
+            networkGeneration.incrementAndGet()
+            alertCall.get()?.cancel()
+            networkWake.release()
+        }
+    }
     private val manager get() = getSystemService(NotificationManager::class.java)
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (worker?.isAlive == true) return START_NOT_STICKY
         val serviceChannel = NotificationChannel("nas-link", "ToonShift NAS connection", NotificationManager.IMPORTANCE_LOW)
         val ringChannel = NotificationChannel("nas-rings", "ToonShift incoming alerts", NotificationManager.IMPORTANCE_HIGH).apply {
             enableVibration(true)
@@ -159,7 +183,10 @@ class NasAlertService : Service() {
         }
         manager.createNotificationChannels(listOf(serviceChannel,ringChannel))
         startForeground(18080, linkNotification("Connecting to your NAS"))
-        worker?.interrupt()
+        if (!watchingNetwork) {
+            connectivity.registerDefaultNetworkCallback(networkCallback)
+            watchingNetwork = true
+        }
         worker = Thread({ listen() }, "toonshift-nas-alerts").also { it.start() }
         return START_NOT_STICKY
     }
@@ -184,10 +211,22 @@ class NasAlertService : Service() {
         val client = config.client()
         val route = config.url.toHttpUrl().resolve("api/v1/phone/alerts") ?: return
         var failures = 0
+        var previousNetwork = networkGeneration.get()
         while (!Thread.currentThread().isInterrupted) {
+            networkWake.drainPermits()
+            val network = networkGeneration.get()
+            if (network != previousNetwork) {
+                client.connectionPool.evictAll()
+                failures = 0
+                previousNetwork = network
+            }
+            val request = Request.Builder().url(route).header("Authorization","Bearer ${config.key}").build()
+            val call = client.newCall(request)
+            alertCall.set(call)
             try {
-                val request = Request.Builder().url(route).header("Authorization","Bearer ${config.key}").build()
-                client.newCall(request).execute().use { response ->
+                if (Thread.currentThread().isInterrupted) return
+                if (network != networkGeneration.get()) continue
+                call.execute().use { response ->
                     if (Thread.currentThread().isInterrupted) return
                     if (response.code == 401) {
                         updateConnection("NAS access revoked. Pair again in Devices.")
@@ -196,6 +235,7 @@ class NasAlertService : Service() {
                     check(response.isSuccessful)
                     alertPrefs().edit().putLong("last-check",System.currentTimeMillis()).apply()
                     val body = JSONObject(response.body?.string().orEmpty())
+                    if (network != networkGeneration.get()) return@use
                     val alerts = body.getJSONArray("alerts")
                     val serverTime = body.getLong("server_time")
                     var cursor = alertPrefs().getLong("cursor",0)
@@ -218,10 +258,13 @@ class NasAlertService : Service() {
                 failures = 0
                 updateConnection(notificationIssue() ?: "Connected. Listening for home alerts.")
             } catch (_: Exception) {
+                if (network != networkGeneration.get()) continue
                 failures = (failures + 1).coerceAtMost(5)
                 updateConnection("NAS unavailable. Check Tailscale or the HTTPS certificate.")
+            } finally {
+                alertCall.compareAndSet(call, null)
             }
-            try { Thread.sleep((10L + 5L * failures) * 1000) }
+            try { networkWake.tryAcquire(10L + 5L * failures, TimeUnit.SECONDS) }
             catch (_: InterruptedException) { return }
         }
     }
@@ -258,7 +301,9 @@ class NasAlertService : Service() {
     }
 
     override fun onDestroy() {
+        if (watchingNetwork) connectivity.unregisterNetworkCallback(networkCallback)
         worker?.interrupt()
+        alertCall.getAndSet(null)?.cancel()
         alertPrefs().edit().putString("status","Alerts are off.").apply()
         super.onDestroy()
     }
@@ -281,7 +326,8 @@ class NasAlertAnswerActivity : Activity() {
     private var speaking = false
     private var voicePlayer: android.media.MediaPlayer? = null
     private var voiceFile: java.io.File? = null
-    private var playbackGeneration = 0
+    @Volatile private var playbackGeneration = 0
+    private val voiceCall = AtomicReference<Call?>()
     private var voicePending = false
     private var neuralGreetingStarted = false
     private var outgoingStarted = false
@@ -444,7 +490,10 @@ class NasAlertAnswerActivity : Activity() {
         alertPrefs().getString("bliss-voice-mode","offline") in setOf("stella", "tide")
 
     private fun stopVoice() {
-        playbackGeneration++
+        synchronized(voiceCall) {
+            playbackGeneration++
+            voiceCall.getAndSet(null)?.cancel()
+        }
         voicePending = false
         voicePlayer?.release()
         voicePlayer = null
@@ -470,13 +519,26 @@ class NasAlertAnswerActivity : Activity() {
                 val saved = context.alertVault().load().single()
                 val config = AlertConfig(saved.host,saved.token,saved.pin)
                 val url = requireNotNull(config.url.toHttpUrl().resolve("api/v1/phone/voice"))
-                val data = JSONObject().put("text",text.take(1100)).put("voice",voice)
+                val data = JSONObject().put("text",text.take(1100)).put("voice",voice).put("stream_pcm",true)
                 val request = Request.Builder().url(url).header("Authorization","Bearer ${config.key}")
                     .post(data.toString().toRequestBody("application/json".toMediaType())).build()
-                config.client().newBuilder().callTimeout(27,TimeUnit.SECONDS).build()
-                    .newCall(request).execute().use { response ->
+                val call = config.client().newBuilder()
+                    .callTimeout(45,TimeUnit.SECONDS).readTimeout(27,TimeUnit.SECONDS).build()
+                    .newCall(request)
+                synchronized(voiceCall) {
+                    if (playbackGeneration != generation) return@Thread
+                    voiceCall.set(call)
+                }
+                try {
+                    if (playbackGeneration != generation) return@Thread
+                    call.execute().use { response ->
                         check(response.isSuccessful)
                         val source = requireNotNull(response.body).source()
+                        if (response.header("X-Bliss-Audio") == "pcm-s16le-24000") {
+                            playPcm(source, generation)
+                            return@use null
+                        }
+                        check(response.body?.contentType()?.toString() == "audio/wav")
                         val buffer = okio.Buffer()
                         var total = 0L
                         while (true) {
@@ -489,42 +551,106 @@ class NasAlertAnswerActivity : Activity() {
                         try { file.writeBytes(buffer.readByteArray()) } catch (error: Exception) { file.delete(); throw error }
                         file
                     }
-            }.getOrNull()
+                } finally {
+                    voiceCall.compareAndSet(call, null)
+                }
+            }
             runOnUiThread {
                 if (!active || playbackGeneration != generation) {
-                    audio?.delete()
+                    audio.getOrNull()?.delete()
                     return@runOnUiThread
                 }
                 voicePending = false
-                if (audio == null) {
-                    fallbackVoice(text)
+                if (audio.isFailure) {
+                    fallbackVoice()
                     return@runOnUiThread
                 }
-                voiceFile = audio
+                val file = audio.getOrNull()
+                if (file == null) {
+                    voiceFinished()
+                    return@runOnUiThread
+                }
+                voiceFile = file
                 try {
                     val player = android.media.MediaPlayer()
                     voicePlayer = player
                     player.setAudioAttributes(AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    player.setDataSource(audio.absolutePath)
+                    player.setDataSource(file.absolutePath)
                     player.setOnPreparedListener { if (active && voicePlayer === player) it.start() }
                     player.setOnCompletionListener {
                         stopVoice()
-                        if (active && handsFree && send.isEnabled && pendingId == null) listenForReply()
+                        voiceFinished()
                     }
-                    player.setOnErrorListener { _, _, _ -> stopVoice(); fallbackVoice(text); true }
+                    player.setOnErrorListener { _, _, _ -> stopVoice(); fallbackVoice(); true }
                     player.prepareAsync()
-                } catch (_: Exception) { stopVoice(); fallbackVoice(text) }
+                } catch (_: Exception) { stopVoice(); fallbackVoice() }
             }
         }.start()
     }
 
-    private fun fallbackVoice(text: String) {
+    private fun playPcm(source: okio.BufferedSource, generation: Int) {
+        val rate = 24_000
+        val channels = AudioFormat.CHANNEL_OUT_MONO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+        val capacity = AudioTrack.getMinBufferSize(rate, channels, encoding)
+        check(capacity > 0)
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
+                .setChannelMask(channels).setEncoding(encoding).build())
+            .setBufferSizeInBytes(capacity)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                track.setStartThresholdInFrames(minOf(track.bufferSizeInFrames, rate / 25))
+            }
+            val bytes = ByteArray(4096)
+            var carry = 0
+            var total = 0
+            var written = 0
+            while (playbackGeneration == generation) {
+                val count = source.read(bytes, carry, bytes.size - carry)
+                if (count == -1) break
+                total += count
+                check(total <= 8 * 1024 * 1024)
+                val available = count + carry
+                val aligned = available and 1.inv()
+                if (written == 0 && aligned > 0) track.play()
+                var offset = 0
+                while (offset < aligned && playbackGeneration == generation) {
+                    val size = track.write(bytes, offset, aligned - offset, AudioTrack.WRITE_BLOCKING)
+                    check(size > 0 && size % 2 == 0)
+                    offset += size
+                    written += size
+                }
+                carry = available - aligned
+                if (carry == 1) bytes[0] = bytes[aligned]
+            }
+            if (playbackGeneration != generation) return
+            check(written > 0 && carry == 0)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+            while (playbackGeneration == generation && track.playbackHeadPosition < written / 2) {
+                check(android.os.SystemClock.elapsedRealtime() < deadline)
+                Thread.sleep(20)
+            }
+        } finally {
+            track.release()
+        }
+    }
+
+    private fun voiceFinished() {
+        if (active && handsFree && send.isEnabled && pendingId == null) listenForReply()
+    }
+
+    private fun fallbackVoice() {
         if (!active) return
-        status.text = status.text.toString() + "\nNeural audio unavailable."
-        if (speaking && speech?.speak(text,TextToSpeech.QUEUE_FLUSH,null,"toonshift-alert") == TextToSpeech.SUCCESS) return
-        if (handsFree && send.isEnabled && pendingId == null) listenForReply()
+        status.text = status.text.toString() + "\nNeural audio unavailable. You can read the reply on screen."
+        voiceFinished()
     }
 
     private fun listenForReply() {
