@@ -525,8 +525,10 @@ class NasAlertAnswerActivity : Activity() {
                     }
                     try {
                         val response = GeminiVoice.json(call)
-                        val bytes = android.util.Base64.decode(GeminiVoice.audioData(response), android.util.Base64.DEFAULT)
-                        playPcm(okio.Buffer().write(bytes), generation)
+                        val audio = GeminiVoice.audioData(response)
+                        val decoded = android.util.Base64.decode(audio.data, android.util.Base64.DEFAULT)
+                        val pcm = GeminiVoice.pcm(decoded, audio.mimeType)
+                        playPcm(okio.Buffer().write(pcm.bytes), generation, pcm.rate, pcm.channels)
                     } finally {
                         voiceCall.compareAndSet(call, null)
                     }
@@ -554,9 +556,8 @@ class NasAlertAnswerActivity : Activity() {
             }
         }.getOrNull()
 
-    private fun playPcm(source: okio.BufferedSource, generation: Int) {
-        val rate = 24_000
-        val channels = AudioFormat.CHANNEL_OUT_MONO
+    private fun playPcm(source: okio.BufferedSource, generation: Int, rate: Int, channelCount: Int) {
+        val channels = if (channelCount == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val encoding = AudioFormat.ENCODING_PCM_16BIT
         val capacity = AudioTrack.getMinBufferSize(rate, channels, encoding)
         check(capacity > 0)
@@ -575,6 +576,7 @@ class NasAlertAnswerActivity : Activity() {
                 track.setStartThresholdInFrames(minOf(track.bufferSizeInFrames, rate / 25))
             }
             val bytes = ByteArray(4096)
+            val frameSize = 2 * channelCount
             var carry = 0
             var total = 0
             var written = 0
@@ -584,22 +586,22 @@ class NasAlertAnswerActivity : Activity() {
                 total += count
                 check(total <= 8 * 1024 * 1024)
                 val available = count + carry
-                val aligned = available and 1.inv()
+                val aligned = available - available % frameSize
                 if (written == 0 && aligned > 0) track.play()
                 var offset = 0
                 while (offset < aligned && playbackGeneration == generation) {
                     val size = track.write(bytes, offset, aligned - offset, AudioTrack.WRITE_BLOCKING)
-                    check(size > 0 && size % 2 == 0)
+                    check(size > 0 && size % frameSize == 0)
                     offset += size
                     written += size
                 }
                 carry = available - aligned
-                if (carry == 1) bytes[0] = bytes[aligned]
+                if (carry > 0) bytes.copyInto(bytes, 0, aligned, available)
             }
             if (playbackGeneration != generation) return
             check(written > 0 && carry == 0)
             val deadline = android.os.SystemClock.elapsedRealtime() + 3000
-            while (playbackGeneration == generation && track.playbackHeadPosition < written / 2) {
+            while (playbackGeneration == generation && track.playbackHeadPosition < written / (2 * channelCount)) {
                 check(android.os.SystemClock.elapsedRealtime() < deadline)
                 Thread.sleep(20)
             }

@@ -113,9 +113,6 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
     var showCost by rememberSaveable(toon.id) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var live by remember(api) { mutableStateOf<UsageSnapshot?>(null) }
-    var liveError by remember(api) { mutableStateOf<Exception?>(null) }
-    var liveLoading by remember(api) { mutableStateOf(true) }
     var chart by remember(api, meter, period) { mutableStateOf<EnergyChart?>(null) }
     var historyLoading by remember(api, meter, period) { mutableStateOf(true) }
     var historyError by remember(api, meter, period) { mutableStateOf<Exception?>(null) }
@@ -128,20 +125,6 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
     val rate = remember(locale) { NumberFormat.getNumberInstance(locale).apply { minimumFractionDigits = 5; maximumFractionDigits = 5 } }
     val zone = remember(toon.zone) { ZoneId.of(toon.zone) }
 
-    LaunchedEffect(api, lifecycle, refresh) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                try {
-                    val payload = JSONObject(api.call("/v1/energy/live"))
-                    live = UsageSnapshot.parse(payload, Instant.now().epochSecond)
-                    liveError = null
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { liveError = e }
-                finally { liveLoading = false }
-                delay(10_000)
-            }
-        }
-    }
     LaunchedEffect(api, lifecycle, meter, period, refresh) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -162,34 +145,7 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
         PageHeading(t.tr("Energy", "Energie"))
         TextButton(onClick = { refresh++ }) { Text(t.tr("Refresh", "Vernieuwen")) }
     }
-    val current = live
-    fun readingDetail(value: LiveEnergy): String {
-        val timestamp = date(value.measuredAt, zone, locale, "HH:mm:ss")
-        return if (liveError == null) timestamp else "${t.tr("Stale", "Verouderd")} · $timestamp"
-    }
-    WorkspacePanel(emphasized = true) {
-        SectionHeading(t.tr("Meter readings", "Meterstanden"))
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            maxItemsInEachRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f ||
-                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 1 else 2) {
-            val status = if (liveLoading) t.tr("Loading…", "Laden…") else t.tr("Unavailable", "Niet beschikbaar")
-            val watts = current?.electricity
-            MeterValue(Modifier.weight(1f), t.tr("Electricity", "Elektriciteit"),
-                watts?.let { "${format.format(it.value)} ${it.unit}" } ?: "—",
-                watts?.let(::readingDetail) ?: status)
-            val gas = current?.gas
-            MeterValue(Modifier.weight(1f), t.tr("Gas", "Gas"),
-                gas?.let { "${format.format(it.value)} ${it.unit}" } ?: "—",
-                when {
-                    gas?.unit == "L" -> "${t.tr("Last 5 minutes", "Afgelopen 5 minuten")} · ${readingDetail(gas)}"
-                    gas != null -> readingDetail(gas)
-                    current?.recentGasSupported == true -> t.tr("Waiting for a complete sample", "Wachten op volledige meting")
-                    else -> status
-                })
-        }
-    }
-    liveError?.let { Text(energyError(it, t), color = MaterialTheme.colorScheme.error) }
+    LiveEnergyPanel(api, toon, t, refresh)
     SectionHeading(t.tr("Usage history", "Verbruiksgeschiedenis"))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(EnergyMeter.entries, key = { it.id }) { option ->
@@ -265,6 +221,65 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LiveEnergyPanel(api: ToonApi, toon: Toon, t: TextKit, refresh: Int = 0) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var live by remember(api) { mutableStateOf<UsageSnapshot?>(null) }
+    var liveError by remember(api) { mutableStateOf<Exception?>(null) }
+    var liveLoading by remember(api) { mutableStateOf(true) }
+    val locale = if (t.dutch) Locale.forLanguageTag("nl-NL") else Locale.UK
+    val format = remember(locale) { NumberFormat.getNumberInstance(locale).apply { maximumFractionDigits = 3 } }
+    val zone = remember(toon.zone) { ZoneId.of(toon.zone) }
+    LaunchedEffect(api, lifecycle, refresh) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                try {
+                    val payload = JSONObject(api.call("/v1/energy/live"))
+                    live = UsageSnapshot.parse(payload, Instant.now().epochSecond)
+                    liveError = null
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { liveError = e }
+                finally { liveLoading = false }
+                delay(10_000)
+            }
+        }
+    }
+    val current = live
+    fun readingDetail(value: LiveEnergy): String {
+        val timestamp = date(value.measuredAt, zone, locale, "HH:mm:ss")
+        return if (liveError == null) timestamp else "${t.tr("Stale", "Verouderd")} · $timestamp"
+    }
+    WorkspacePanel(emphasized = true) {
+        SectionHeading(t.tr("Meter readings", "Meterstanden"))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            maxItemsInEachRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f ||
+                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 1 else 2) {
+            val status = if (liveLoading) t.tr("Loading…", "Laden…") else t.tr("Unavailable", "Niet beschikbaar")
+            val watts = current?.electricity
+            MeterValue(Modifier.weight(1f), t.tr("Electricity", "Elektriciteit"),
+                watts?.let { "${format.format(it.value)} ${it.unit}" } ?: "—",
+                watts?.let(::readingDetail) ?: status)
+            val gas = current?.gas
+            MeterValue(Modifier.weight(1f), t.tr("Gas", "Gas"),
+                gas?.let { "${format.format(it.value)} ${it.unit}" } ?: "—",
+                when {
+                    gas?.unit == "L" -> "${t.tr("Last 5 minutes", "Afgelopen 5 minuten")} · ${readingDetail(gas)}"
+                    gas != null -> readingDetail(gas)
+                    current?.recentGasSupported == true -> t.tr("Waiting for a complete sample", "Wachten op volledige meting")
+                    else -> status
+                })
+        }
+    }
+    liveError?.let { Text(energyError(it, t), color = MaterialTheme.colorScheme.error) }
+    if (!liveLoading && liveError == null && current?.electricity == null && current?.gas == null) {
+        Text(t.tr("The Toon returned no live meter readings. Check the meter source on the Toon.",
+            "De Toon heeft geen actuele meterstanden doorgegeven. Controleer de meterbron op de Toon."),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

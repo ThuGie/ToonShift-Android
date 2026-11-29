@@ -217,7 +217,7 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
                 contentColor = MaterialTheme.colorScheme.onErrorContainer
             ) { Text(message, Modifier.padding(14.dp)) }
             when (screen) {
-                0 -> if (device != null) Thermostat(device, t, status, last, reachableAt, connected, working, pendingTarget, write)
+                0 -> if (device != null) Thermostat(requireNotNull(api), device, t, status, last, reachableAt, connected, working, pendingTarget, write)
                 1 -> if (api != null && device != null) Programme(api, device, connected, t) { message = it }
                 3 -> if (api != null && device != null) EnergyScreen(api, device, t)
                 else -> {
@@ -357,7 +357,7 @@ private fun PairingStep(number: String, label: String, detail: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Thermostat(toon: Toon, t: TextKit, status: JSONObject?, last: Instant?, reachableAt: Instant?,
+private fun Thermostat(api: ToonApi, toon: Toon, t: TextKit, status: JSONObject?, last: Instant?, reachableAt: Instant?,
                        connected: Boolean, working: Boolean, pendingTarget: Int?, write: (String, JSONObject) -> Unit) {
     val target = status?.optString("currentSetpoint")?.toIntOrNull()
     val room = status?.optString("currentTemp")?.toIntOrNull()
@@ -422,6 +422,7 @@ private fun Thermostat(toon: Toon, t: TextKit, status: JSONObject?, last: Instan
                 style = MaterialTheme.typography.bodyMedium)
         }
     }
+    LiveEnergyPanel(api, toon, t)
     SectionHeading(t.tr("Presets","Temperatuurstanden"))
     for (row in 0..1) {
         Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {

@@ -5,6 +5,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContractTest {
+    @Test fun geminiWavUsesItsOwnRateAndChannelCount() {
+        for ((rate, channels) in listOf(24000 to 1, 48000 to 2)) {
+            val wave = java.nio.ByteBuffer.allocate(52).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            wave.put("RIFF".toByteArray()).putInt(44).put("WAVE".toByteArray())
+            wave.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(channels.toShort())
+            wave.putInt(rate).putInt(rate * channels * 2).putShort((channels * 2).toShort()).putShort(16)
+            wave.put("data".toByteArray()).putInt(8).putLong(0)
+            val pcm = GeminiVoice.pcm(wave.array(), "audio/wav")
+            assertEquals(rate, pcm.rate)
+            assertEquals(channels, pcm.channels)
+            assertArrayEquals(ByteArray(8), pcm.bytes)
+        }
+    }
+
+    @Test fun dutchVoiceListIncludesMultilingualVoicesAndGender() {
+        val dutch = GeminiCatalogVoice("nl-nl-advisor-1", "nl-NL", "female", "Advisor")
+        val shared = GeminiCatalogVoice("kore", "en-US", "female", "Kore")
+        val english = GeminiCatalogVoice("en-us-advisor-1", "en-US", "male", "Advisor")
+        assertEquals(listOf(dutch, shared), GeminiVoice.voicesForLanguage(listOf(shared, english, dutch), "nl-NL"))
+        assertEquals("female", dutch.gender)
+    }
+
     @Test fun offlineRecognitionNeverSubstitutesAnUnsupportedLanguage() {
         assertTrue(OfflineSpeechModel.supports(GeminiVoice.replyLanguage("nl-NL")))
         assertTrue(OfflineSpeechModel.supports(GeminiVoice.replyLanguage("en-GB")))
@@ -28,7 +50,7 @@ class ContractTest {
         assertEquals("Gemini returned no speech audio. Try again.", failure?.message)
         assertEquals("AAAA", GeminiVoice.audioData(JSONObject("""{
             "candidates":[{"content":{"parts":[{"text":"metadata"},{"inlineData":{"mimeType":"audio/L16;codec=pcm;rate=24000","data":"AAAA"}}]}}]
-        }""")))
+        }""")).data)
     }
 
     @Test fun geminiSplitsDutchSpeechIntoOrderedSentences() {

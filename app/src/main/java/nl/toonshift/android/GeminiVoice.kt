@@ -12,13 +12,25 @@ import java.util.concurrent.TimeUnit
 
 internal fun Context.geminiVault() = Vault(this, "gemini-key", "toonshift-gemini-v1")
 
-internal data class GeminiCatalogVoice(val id: String, val language: String)
+internal data class GeminiCatalogVoice(val id: String, val language: String,
+    val gender: String = "", val displayName: String = id) {
+    val multilingual get() = id in setOf("achernar", "achird", "algenib", "algieba", "alnilam",
+        "aoede", "autonoe", "callirrhoe", "charon", "despina", "enceladus", "erinome", "fenrir",
+        "gacrux", "iapetus", "kore", "laomedeia", "leda", "orus", "puck", "pulcherrima",
+        "rasalgethi", "sadachbia", "sadaltager", "schedar", "sulafat", "umbriel",
+        "vindemiatrix", "zephyr", "zubenelgenubi")
+}
+
+internal data class GeminiAudioData(val data: String, val mimeType: String)
+internal data class GeminiPcm(val bytes: ByteArray, val rate: Int, val channels: Int)
+
 
 internal object GeminiVoice {
     fun replyLanguage(tag: String): String = Locale.forLanguageTag(tag).language.ifBlank { "en" }
 
     fun voicesForLanguage(voices: List<GeminiCatalogVoice>, language: String): List<GeminiCatalogVoice> =
-        voices.filter { it.language.equals(language.trim(), ignoreCase = true) }
+        voices.filter { it.multilingual || Locale.forLanguageTag(it.language).language ==
+            Locale.forLanguageTag(language.trim()).language }.sortedBy { it.multilingual }
 
     private val client = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
 
@@ -50,7 +62,7 @@ internal object GeminiVoice {
             for (i in 0 until (entries?.length() ?: 0)) {
                 val item = entries!!.getJSONObject(i)
                 if (item.optString("type") == "prebuilt") {
-                    voices.add(GeminiCatalogVoice(item.getString("id"), item.optString("language_code")))
+                    voices.add(GeminiCatalogVoice(item.getString("id"), item.optString("language_code"), item.optString("gender"), item.optString("display_name", item.getString("id"))))
                 }
             }
             val next = response.optString("next_page_token")
@@ -60,16 +72,53 @@ internal object GeminiVoice {
         return voices.distinctBy { it.id }
     }
 
-    fun audioData(response: JSONObject): String {
+    fun audioData(response: JSONObject): GeminiAudioData {
         val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
         val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
         for (index in 0 until (parts?.length() ?: 0)) {
             val audio = parts!!.optJSONObject(index)?.optJSONObject("inlineData") ?: continue
-            check(audio.optString("mimeType").startsWith("audio/L16") &&
-                audio.optString("mimeType").contains("rate=24000")) { "Gemini returned an unsupported audio format." }
-            return audio.getString("data").also { check(it.isNotBlank()) { "Gemini returned empty audio." } }
+            val data = audio.getString("data")
+            check(data.isNotBlank()) { "Gemini returned empty audio." }
+            return GeminiAudioData(data, audio.optString("mimeType"))
         }
         error("Gemini returned no speech audio. Try again.")
+    }
+
+    fun pcm(bytes: ByteArray, mime: String): GeminiPcm {
+        if (mime.startsWith("audio/L16", ignoreCase = true)) {
+            val rate = Regex("rate=(\\d+)").find(mime)?.groupValues?.get(1)?.toInt() ?: 24000
+            check(rate in 8000..96000 && bytes.size % 2 == 0) { "Invalid Gemini PCM audio." }
+            return GeminiPcm(bytes, rate, 1)
+        }
+        check(mime.substringBefore(';').lowercase() in setOf("audio/wav", "audio/x-wav", "audio/wave")) {
+            "Gemini returned an unsupported audio format: " + mime
+        }
+        check(bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE") { "Invalid Gemini WAV audio." }
+        val buffer = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        var rate = 0
+        var channels = 0
+        var data: ByteArray? = null
+        while (offset <= bytes.size - 8) {
+            val tag = String(bytes, offset, 4, Charsets.US_ASCII)
+            val length = buffer.getInt(offset + 4)
+            offset += 8
+            check(length >= 0 && length <= bytes.size - offset) { "Incomplete Gemini WAV audio." }
+            when (tag) {
+                "fmt " -> {
+                    check(length >= 16 && buffer.getShort(offset).toInt() == 1 &&
+                        buffer.getShort(offset + 14).toInt() == 16) { "Gemini WAV must use 16-bit PCM." }
+                    channels = buffer.getShort(offset + 2).toInt()
+                    rate = buffer.getInt(offset + 4)
+                }
+                "data" -> data = bytes.copyOfRange(offset, offset + length)
+            }
+            offset += length + length % 2
+        }
+        check(rate in 8000..96000 && channels in 1..2 && data != null &&
+            data.isNotEmpty() && data.size % (2 * channels) == 0) { "Invalid Gemini WAV format." }
+        return GeminiPcm(data, rate, channels)
     }
 
     fun sentences(text: String, language: String): List<String> {

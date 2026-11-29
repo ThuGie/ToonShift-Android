@@ -37,6 +37,15 @@ class GeminiVoiceActivity : ComponentActivity() {
         var catalogVoices by remember { mutableStateOf(emptyList<GeminiCatalogVoice>()) }
         val languages = catalogVoices.map { it.language }.filter { it.isNotBlank() }.distinct().sorted()
         val voices = GeminiVoice.voicesForLanguage(catalogVoices, language)
+        fun voiceLabel(option: GeminiCatalogVoice): String {
+            val gender = when (option.gender.lowercase()) {
+                "female" -> t.tr("Female", "Vrouwelijk")
+                "male" -> t.tr("Male", "Mannelijk")
+                else -> t.tr("Gender unspecified", "Geslacht niet vermeld")
+            }
+            val kind = if (option.multilingual) t.tr(" · Multilingual", " · Meertalig") else ""
+            return option.displayName + " · " + gender + kind
+        }
         val selectedVoice = voices.firstOrNull { it.id.equals(voice, ignoreCase = true) } ?: voices.firstOrNull()
         var verifiedKey by remember { mutableStateOf("") }
         var loading by remember { mutableStateOf(false) }
@@ -101,11 +110,11 @@ class GeminiVoiceActivity : ComponentActivity() {
                 }
             }
             ExposedDropdownMenuBox(voiceMenu, { if (voices.isNotEmpty()) voiceMenu = !voiceMenu }) {
-                OutlinedTextField(selectedVoice?.id.orEmpty(), {}, Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), readOnly = true,
+                OutlinedTextField(selectedVoice?.let(::voiceLabel).orEmpty(), {}, Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), readOnly = true,
                     enabled = voices.isNotEmpty(), label = { Text(t.tr("Voice", "Stem")) },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(voiceMenu) })
                 ExposedDropdownMenu(voiceMenu, { voiceMenu = false }) {
-                    voices.forEach { option -> DropdownMenuItem(text = { Text(option.id) },
+                    voices.forEach { option -> DropdownMenuItem(text = { Text(voiceLabel(option)) },
                         onClick = { voice = option.id; voiceMenu = false }) }
                 }
             }
