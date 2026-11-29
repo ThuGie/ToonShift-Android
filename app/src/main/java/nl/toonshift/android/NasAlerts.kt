@@ -516,22 +516,20 @@ class NasAlertAnswerActivity : Activity() {
                 val key = context.geminiVault().load().single().token
                 val language = alertPrefs().getString("gemini-language", "nl-NL")!!
                 val selected = alertPrefs().getString("gemini-voice", "Kore")!!
-                for (sentence in GeminiVoice.sentences(text, language)) {
+                if (playbackGeneration != generation) return@Thread
+                val call = GeminiVoice.audio(key, text, selected, language)
+                synchronized(voiceCall) {
                     if (playbackGeneration != generation) return@Thread
-                    val call = GeminiVoice.audio(key, sentence, selected, language)
-                    synchronized(voiceCall) {
-                        if (playbackGeneration != generation) return@Thread
-                        voiceCall.set(call)
-                    }
-                    try {
-                        val response = GeminiVoice.json(call)
-                        val audio = GeminiVoice.audioData(response)
-                        val decoded = android.util.Base64.decode(audio.data, android.util.Base64.DEFAULT)
-                        val pcm = GeminiVoice.pcm(decoded, audio.mimeType)
-                        playPcm(okio.Buffer().write(pcm.bytes), generation, pcm.rate, pcm.channels)
-                    } finally {
-                        voiceCall.compareAndSet(call, null)
-                    }
+                    voiceCall.set(call)
+                }
+                try {
+                    val response = GeminiVoice.json(call)
+                    val audio = GeminiVoice.audioData(response)
+                    val decoded = android.util.Base64.decode(audio.data, android.util.Base64.DEFAULT)
+                    val pcm = GeminiVoice.pcm(decoded, audio.mimeType)
+                    playPcm(okio.Buffer().write(pcm.bytes), generation, pcm.rate, pcm.channels)
+                } finally {
+                    voiceCall.compareAndSet(call, null)
                 }
                 Unit
             }

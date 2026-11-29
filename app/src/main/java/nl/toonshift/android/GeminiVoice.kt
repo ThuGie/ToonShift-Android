@@ -7,7 +7,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import java.text.BreakIterator
 import java.util.concurrent.TimeUnit
 
 internal fun Context.geminiVault() = Vault(this, "gemini-key", "toonshift-gemini-v1")
@@ -119,20 +118,6 @@ internal object GeminiVoice {
         check(rate in 8000..96000 && channels in 1..2 && data != null &&
             data.isNotEmpty() && data.size % (2 * channels) == 0) { "Invalid Gemini WAV format." }
         return GeminiPcm(data, rate, channels)
-    }
-
-    fun sentences(text: String, language: String): List<String> {
-        val iterator = BreakIterator.getSentenceInstance(Locale.forLanguageTag(language))
-        iterator.setText(text)
-        val result = mutableListOf<String>()
-        var start = iterator.first()
-        var end = iterator.next()
-        while (end != BreakIterator.DONE) {
-            text.substring(start, end).trim().takeIf { it.isNotEmpty() }?.let(result::add)
-            start = end
-            end = iterator.next()
-        }
-        return result
     }
 
     fun audio(key: String, text: String, voice: String, language: String): Call {

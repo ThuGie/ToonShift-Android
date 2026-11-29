@@ -121,8 +121,8 @@ class GeminiVoiceActivity : ComponentActivity() {
             if (voices.isEmpty()) Text(t.tr("No voices are available for this language. Choose a language from the list.",
                 "Er zijn geen stemmen beschikbaar voor deze taal. Kies een taal uit de lijst."),
                 color = MaterialTheme.colorScheme.error)
-            Text(t.tr("Reply text is sent to Google for speech, one sentence at a time.",
-                "Reactietekst wordt per zin naar Google gestuurd om voor te lezen."),
+            Text(t.tr("Each reply is sent to Google in one speech request.",
+                "Elke reactie wordt in één spraakverzoek naar Google gestuurd."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = {
                 try {

@@ -53,10 +53,14 @@ class ContractTest {
         }""")).data)
     }
 
-    @Test fun geminiSplitsDutchSpeechIntoOrderedSentences() {
-        assertEquals(listOf("Hallo.", "De temperatuur is 20,5 graden.", "Wil je verwarmen?"),
-            GeminiVoice.sentences("Hallo. De temperatuur is 20,5 graden. Wil je verwarmen?", "nl-NL"))
-        assertTrue(GeminiVoice.sentences("  ", "nl-NL").isEmpty())
+    @Test fun geminiSendsTheCompleteReplyInOneRequest() {
+        val reply = "Hallo. De temperatuur is 20,5 graden. Wil je verwarmen?"
+        val request = GeminiVoice.audio("fixture-key", reply, "nl-nl-advisor-1", "nl-NL").request()
+        val body = okio.Buffer()
+        request.body!!.writeTo(body)
+        val json = JSONObject(body.readUtf8())
+        assertEquals("Read aloud in nl-NL: " + reply,
+            json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text"))
     }
 
     @Test fun missingRecentGasFallsBackToRateAndPreservesNegativeWatts() {

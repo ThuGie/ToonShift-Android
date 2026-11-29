@@ -22,7 +22,7 @@ Use JDK 17 and Android SDK 35. Run ./gradlew testDebugUnitTest lintDebug assembl
 
 ## Gemini speech
 
-In Settings > Gemini TTS, enter your Gemini API key and choose Load live Gemini voices. Select a voice and language, then choose Use Gemini voice. Language suggestions come from Google's voice catalog. You can also enter a language tag such as `nl-NL`. Speech is generated and played one sentence at a time. The key is encrypted using Android Keystore and excluded from device backups.
+In Settings > Gemini TTS, enter your Gemini API key and choose Load live Gemini voices. Select a voice and language, then choose Use Gemini voice. Language suggestions come from Google's voice catalog. You can also enter a language tag such as `nl-NL`. Each full reply uses one Gemini speech request. The key is encrypted using Android Keystore and excluded from device backups.
 
 Select On-device voice to use Android speech synthesis. Existing Stella and Tide selections use the on-device voice until you configure Gemini. Bliss conversation replies come from ToonShift Home. Gemini receives the reply text for speech synthesis directly from the phone.
 
