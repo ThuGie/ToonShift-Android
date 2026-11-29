@@ -362,9 +362,6 @@ class NasAlertAnswerActivity : Activity() {
     private lateinit var downloadModel: Button
     private val speechLanguage get() = Locale.getDefault().language
     private var speaking = false
-    private var voicePlayer: android.media.MediaPlayer? = null
-    private var voiceBoost: LoudnessEnhancer? = null
-    private var voiceFile: java.io.File? = null
     @Volatile private var playbackGeneration = 0
     private val voiceCall = AtomicReference<Call?>()
     private var voicePending = false
@@ -458,7 +455,7 @@ class NasAlertAnswerActivity : Activity() {
             isChecked = handsFree
             setOnCheckedChangeListener { _, enabled ->
                 handsFree = enabled
-                if (enabled && !voicePending && voicePlayer == null && speech?.isSpeaking != true && send.isEnabled && pendingId == null) listenForReply()
+                if (enabled && !voicePending && speech?.isSpeaking != true && send.isEnabled && pendingId == null) listenForReply()
                 if (!enabled) stopListening()
             }
         }
@@ -527,7 +524,7 @@ class NasAlertAnswerActivity : Activity() {
     }
 
     private fun neuralEnabled(): Boolean =
-        alertPrefs().getString("bliss-voice-mode","offline") in setOf("stella", "tide")
+        alertPrefs().getString("bliss-voice-mode","offline") == "gemini"
 
     private fun stopVoice() {
         synchronized(voiceCall) {
@@ -535,12 +532,6 @@ class NasAlertAnswerActivity : Activity() {
             voiceCall.getAndSet(null)?.cancel()
         }
         voicePending = false
-        voiceBoost?.release()
-        voiceBoost = null
-        voicePlayer?.release()
-        voicePlayer = null
-        voiceFile?.delete()
-        voiceFile = null
         speech?.stop()
     }
 
@@ -554,85 +545,36 @@ class NasAlertAnswerActivity : Activity() {
         stopVoice()
         voicePending = true
         val generation = playbackGeneration
-        val voice = alertPrefs().getString("bliss-voice-mode","stella")
         val context = applicationContext
         Thread {
             val audio = runCatching {
-                val saved = context.alertVault().load().single()
-                val config = AlertConfig(saved.host,saved.token,saved.pin)
-                val url = requireNotNull(config.url.toHttpUrl().resolve("api/v1/phone/voice"))
-                val data = JSONObject().put("text",text.take(1100)).put("voice",voice).put("stream_pcm",true)
-                val request = Request.Builder().url(url).header("Authorization","Bearer ${config.key}")
-                    .post(data.toString().toRequestBody("application/json".toMediaType())).build()
-                val call = config.client().newBuilder()
-                    .callTimeout(45,TimeUnit.SECONDS).readTimeout(27,TimeUnit.SECONDS).build()
-                    .newCall(request)
-                synchronized(voiceCall) {
+                val key = context.geminiVault().load().single().token
+                val language = alertPrefs().getString("gemini-language", "nl-NL")!!
+                val selected = alertPrefs().getString("gemini-voice", "Kore")!!
+                for (sentence in GeminiVoice.sentences(text, language)) {
                     if (playbackGeneration != generation) return@Thread
-                    voiceCall.set(call)
-                }
-                try {
-                    if (playbackGeneration != generation) return@Thread
-                    call.execute().use { response ->
-                        check(response.isSuccessful)
-                        val source = requireNotNull(response.body).source()
-                        if (response.header("X-Bliss-Audio") == "pcm-s16le-24000") {
-                            playPcm(source, generation)
-                            return@use null
-                        }
-                        check(response.body?.contentType()?.toString() == "audio/wav")
-                        val buffer = okio.Buffer()
-                        var total = 0L
-                        while (true) {
-                            val read = source.read(buffer,8192)
-                            if (read == -1L) break
-                            total += read
-                            require(total <= 8 * 1024 * 1024)
-                        }
-                        val file = java.io.File.createTempFile("bliss-voice-", ".wav",context.cacheDir)
-                        try { file.writeBytes(buffer.readByteArray()) } catch (error: Exception) { file.delete(); throw error }
-                        file
+                    val call = GeminiVoice.audio(key, sentence, selected, language)
+                    synchronized(voiceCall) {
+                        if (playbackGeneration != generation) return@Thread
+                        voiceCall.set(call)
                     }
-                } finally {
-                    voiceCall.compareAndSet(call, null)
+                    try {
+                        val response = GeminiVoice.json(call)
+                        val inline = response.getJSONArray("candidates").getJSONObject(0)
+                            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData")
+                        check(inline.getString("mimeType").startsWith("audio/L16"))
+                        val bytes = android.util.Base64.decode(inline.getString("data"), android.util.Base64.DEFAULT)
+                        playPcm(okio.Buffer().write(bytes), generation)
+                    } finally {
+                        voiceCall.compareAndSet(call, null)
+                    }
                 }
+                Unit
             }
             runOnUiThread {
-                if (!active || playbackGeneration != generation) {
-                    audio.getOrNull()?.delete()
-                    return@runOnUiThread
-                }
+                if (!active || playbackGeneration != generation) return@runOnUiThread
                 voicePending = false
-                if (audio.isFailure) {
-                    fallbackVoice()
-                    return@runOnUiThread
-                }
-                val file = audio.getOrNull()
-                if (file == null) {
-                    voiceFinished()
-                    return@runOnUiThread
-                }
-                voiceFile = file
-                try {
-                    val player = android.media.MediaPlayer()
-                    voicePlayer = player
-                    player.setAudioAttributes(AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    player.setDataSource(file.absolutePath)
-                    player.setOnPreparedListener {
-                        if (active && voicePlayer === player) {
-                            voiceBoost = neuralLoudness(it.audioSessionId)
-                            it.start()
-                        }
-                    }
-                    player.setOnCompletionListener {
-                        stopVoice()
-                        voiceFinished()
-                    }
-                    player.setOnErrorListener { _, _, _ -> stopVoice(); fallbackVoice(); true }
-                    player.prepareAsync()
-                } catch (_: Exception) { stopVoice(); fallbackVoice() }
+                if (audio.isFailure) fallbackVoice() else voiceFinished()
             }
         }.start()
     }
@@ -711,7 +653,7 @@ class NasAlertAnswerActivity : Activity() {
 
     private fun fallbackVoice() {
         if (!active) return
-        status.text = status.text.toString() + "\nNeural audio unavailable. You can read the reply on screen."
+        status.text = status.text.toString() + "\nGemini audio unavailable. Check your API key and voice settings, or select the on-device voice."
         voiceFinished()
     }
 
@@ -835,7 +777,7 @@ class NasAlertAnswerActivity : Activity() {
         stopListening()
         clearProposal()
         perform("reply", JSONObject().put("question",text)
-            .put("alert_context",alert.take(180)).put("language",if (neuralEnabled()) "en" else Locale.getDefault().language)
+            .put("alert_context",alert.take(180)).put("language",if (neuralEnabled()) alertPrefs().getString("gemini-language", Locale.getDefault().toLanguageTag())!! else Locale.getDefault().language)
             .put("history",org.json.JSONArray(history.toList()))) { result ->
             val answer = result.optString("answer")
             if (result.optBoolean("generated")) {
@@ -923,7 +865,7 @@ class NasAlertAnswerActivity : Activity() {
         active = true
         if (intent.getBooleanExtra("outgoing",false) && !outgoingStarted) {
             outgoingStarted = true
-            val language = if (neuralEnabled()) "en" else Locale.getDefault().language
+            val language = if (neuralEnabled()) alertPrefs().getString("gemini-language", Locale.getDefault().toLanguageTag())!! else Locale.getDefault().language
             perform("reply",JSONObject()
                 .put("question","I just called you. Answer the call with a short greeting and invite me to speak. Do not read out the dashboard or propose any action.")
                 .put("language",language)) { result ->

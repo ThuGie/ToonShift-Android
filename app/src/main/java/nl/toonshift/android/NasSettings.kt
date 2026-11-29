@@ -75,6 +75,7 @@ class NasAlertsActivity : ComponentActivity() {
 
         LaunchedEffect(Unit) {
             while (true) {
+                mode = prefs.getString("bliss-voice-mode", "offline").takeIf { it == "gemini" } ?: "offline"
                 val last = prefs.getLong("last-check",0)
                 val state = prefs.getString("status","Alerts are off.").orEmpty()
                 val recent = last > 0 && System.currentTimeMillis() - last < 60_000
@@ -174,22 +175,24 @@ class NasAlertsActivity : ComponentActivity() {
                     }
                     WorkspacePanel {
                         SectionHeading(tr("Bliss voice","Stem van Bliss"))
+                        OutlinedButton(onClick={startActivity(Intent(this@NasAlertsActivity,GeminiVoiceActivity::class.java))}) {
+                            Text(tr("Gemini API key and voice", "Gemini API-sleutel en stem"))
+                        }
                         val voices = listOf(
-                            "stella" to tr("Stella · Neural English","Stella · Neuraal Engels"),
-                            "tide" to tr("Tide · Neural English","Tide · Neuraal Engels"),
+                            "gemini" to "Gemini TTS",
                             "offline" to tr("On-device voice","Stem op dit apparaat"),
                         )
                         voices.forEach { (id,label) ->
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                RadioButton(selected=id == mode,onClick={
+                                RadioButton(enabled=id != "gemini" || runCatching { geminiVault().load().isNotEmpty() }.getOrDefault(false), selected=id == mode,onClick={
                                     mode = id
                                     prefs.edit().putString("bliss-voice-mode",id).apply()
                                 })
                                 Text(label)
                             }
                         }
-                        Text(tr("Neural voices speak English. They need Home 0.1.18 and phone replies enabled. Each playback uses one request.",
-                            "Neurale stemmen spreken Engels. Ze vereisen Home 0.1.18 en telefoonreacties. Elke afspeelbeurt gebruikt één verzoek."),
+                        Text(tr("Gemini speaks your selected language. Add your API key to choose a voice.",
+                            "Gemini spreekt de gekozen taal. Voeg je API-sleutel toe om een stem te kiezen."),
                             style=MaterialTheme.typography.bodySmall)
                         OutlinedButton(onClick={startActivity(Intent(this@NasAlertsActivity,BlissVoiceActivity::class.java))}) {
                             Text(tr("Preview installed voices","Geïnstalleerde stemmen beluisteren"))

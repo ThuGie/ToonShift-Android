@@ -1,9 +1,39 @@
 package nl.toonshift.android
 
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class ContractTest {
+    @Test fun geminiSplitsDutchSpeechIntoOrderedSentences() {
+        assertEquals(listOf("Hallo.", "De temperatuur is 20,5 graden.", "Wil je verwarmen?"),
+            GeminiVoice.sentences("Hallo. De temperatuur is 20,5 graden. Wil je verwarmen?", "nl-NL"))
+        assertTrue(GeminiVoice.sentences("  ", "nl-NL").isEmpty())
+    }
+
+    @Test fun missingRecentGasFallsBackToRateAndPreservesNegativeWatts() {
+        val body = JSONObject("""{
+            "electricity": {"value": -180, "unit": "W", "age_seconds": 4},
+            "gas": {"value": 25, "unit": "L/h", "age_seconds": 3},
+            "gas_recent": null
+        }""")
+        val live = UsageSnapshot.parse(body, 100)
+        assertEquals(LiveEnergy(-180.0, "W", 96), live.electricity)
+        assertEquals(LiveEnergy(25.0, "L/h", 97), live.gas)
+
+        body.put("gas_recent", JSONObject("""{"value": 0, "unit": "L", "age_seconds": 1}"""))
+        assertEquals(LiveEnergy(0.0, "L", 99), UsageSnapshot.parse(body, 100).gas)
+    }
+
+    @Test fun hourlyElectricityChartsKeepSignedSamples() {
+        val body = JSONObject("""{
+            "bars": [-180, 0, null, 50],
+            "partial_bars": [false, false, true, false],
+            "unit": "W", "total": null, "partial": true, "from": 0, "to": 3600
+        }""")
+        assertEquals(listOf(-180.0, 0.0, null, 50.0), EnergyChart.parse(body).bars)
+    }
+
     @Test fun intervalCostRequiresTotalsAndAFlatTariff() {
         val chart = EnergyChart(
             bars = listOf(2.0, 0.0, null), partialBars = listOf(false, false, true),

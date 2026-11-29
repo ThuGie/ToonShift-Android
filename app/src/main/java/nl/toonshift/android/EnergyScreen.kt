@@ -69,7 +69,7 @@ internal data class EnergyChart(
             require(unit in setOf("W", "L/h", "L/min", "kWh", "m³"))
             return EnergyChart(
                 List(samples.length()) { i ->
-                    if (samples.isNull(i)) null else samples.getDouble(i).also { require(it.isFinite() && it >= 0) }
+                    if (samples.isNull(i)) null else samples.getDouble(i).also { require(it.isFinite() && (unit == "W" || it >= 0)) }
                 },
                 List(coverage.length(), coverage::getBoolean),
                 unit,
@@ -82,19 +82,28 @@ internal data class EnergyChart(
     }
 }
 
-private data class LiveEnergy(val value: Double, val unit: String, val measuredAt: Long) {
+internal data class LiveEnergy(val value: Double, val unit: String, val measuredAt: Long) {
     companion object {
         fun parse(body: JSONObject, key: String, expectedUnit: String, receivedAt: Long): LiveEnergy? {
             val item = body.optJSONObject(key) ?: return null
             val value = item.optDouble("value")
             val age = item.optLong("age_seconds", -1)
-            return if (value.isFinite() && value >= 0 && age >= 0 && age <= receivedAt && item.optString("unit") == expectedUnit)
+            return if (value.isFinite() && (expectedUnit == "W" || value >= 0) && age >= 0 && age <= receivedAt && item.optString("unit") == expectedUnit)
                 LiveEnergy(value, expectedUnit, receivedAt - age) else null
         }
     }
 }
 
-private data class UsageSnapshot(val electricity: LiveEnergy?, val gas: LiveEnergy?, val recentGasSupported: Boolean)
+internal data class UsageSnapshot(val electricity: LiveEnergy?, val gas: LiveEnergy?, val recentGasSupported: Boolean) {
+    companion object {
+        fun parse(body: JSONObject, receivedAt: Long) = UsageSnapshot(
+            LiveEnergy.parse(body, "electricity", "W", receivedAt),
+            LiveEnergy.parse(body, "gas_recent", "L", receivedAt)
+                ?: LiveEnergy.parse(body, "gas", "L/h", receivedAt),
+            body.has("gas_recent")
+        )
+    }
+}
 
 @Composable
 internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
@@ -123,14 +132,7 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
             while (true) {
                 try {
                     val payload = JSONObject(api.call("/v1/energy/live"))
-                    val receivedAt = Instant.now().epochSecond
-                    val recent = payload.has("gas_recent")
-                    live = UsageSnapshot(
-                        LiveEnergy.parse(payload, "electricity", "W", receivedAt),
-                        if (recent) LiveEnergy.parse(payload, "gas_recent", "L", receivedAt)
-                        else LiveEnergy.parse(payload, "gas", "L/h", receivedAt),
-                        recent
-                    )
+                    live = UsageSnapshot.parse(payload, Instant.now().epochSecond)
                     liveError = null
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { liveError = e }
@@ -176,9 +178,9 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
             MeterValue(Modifier.weight(1f), t.tr("Gas", "Gas"),
                 gas?.let { "${format.format(it.value)} ${it.unit}" } ?: "—",
                 when {
-                    current?.recentGasSupported == true && gas != null -> "${t.tr("Last 5 minutes", "Afgelopen 5 minuten")} · ${readingDetail(gas)}"
-                    current?.recentGasSupported == true -> t.tr("Waiting for a complete sample", "Wachten op volledige meting")
+                    gas?.unit == "L" -> "${t.tr("Last 5 minutes", "Afgelopen 5 minuten")} · ${readingDetail(gas)}"
                     gas != null -> readingDetail(gas)
+                    current?.recentGasSupported == true -> t.tr("Waiting for a complete sample", "Wachten op volledige meting")
                     else -> status
                 })
         }
@@ -279,7 +281,10 @@ private fun EnergyBars(chart: EnergyChart, selected: Int?, t: TextKit, format: N
     val muted = MaterialTheme.colorScheme.outlineVariant
     val selectedColor = MaterialTheme.colorScheme.onSurface
     val partial = androidx.compose.ui.graphics.Color(0xFFB67928)
-    val maximum = remember(chart) { chart.bars.filterNotNull().maxOrNull()?.takeIf { it > 0 } ?: 0.0 }
+    val (minimum, maximum) = remember(chart) {
+        val values = chart.bars.filterNotNull()
+        minOf(0.0, values.minOrNull() ?: 0.0) to maxOf(0.0, values.maxOrNull() ?: 0.0)
+    }
     val description = if (chart.unit == "€") t.tr("Estimated cost chart.", "Grafiek met geschatte kosten.")
         else t.tr("Usage chart. Show readings for a text view.", "Verbruiksgrafiek. Toon metingen voor een tekstweergave.")
     Text(if (chart.unit == "€") format.format(maximum) else "${format.format(maximum)} ${chart.unit}", style = MaterialTheme.typography.labelSmall)
@@ -288,25 +293,32 @@ private fun EnergyBars(chart: EnergyChart, selected: Int?, t: TextKit, format: N
             select((point.x / size.width * chart.bars.size).toInt().coerceIn(chart.bars.indices))
         } }) {
         val slot = size.width / chart.bars.size
-        val floor = size.height - 2.dp.toPx()
+        val minimumBar = 2.dp.toPx()
+        val bottom = size.height - minimumBar
+        val range = maximum - minimum
+        fun yAt(value: Double) = if (range > 0) ((maximum - value) / range).toFloat() * bottom else bottom
+        val zero = yAt(0.0)
         for (fraction in listOf(0f, 0.5f, 1f)) {
-            val y = floor * fraction
+            val y = bottom * fraction
             drawLine(muted, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+        }
+        if (minimum < 0 && maximum > 0) {
+            drawLine(muted, Offset(0f, zero), Offset(size.width, zero), strokeWidth = 1.dp.toPx())
         }
         chart.bars.forEachIndexed { index, value ->
             if (value != null) {
-                val height = if (maximum > 0) ((value / maximum).toFloat() * floor).coerceAtLeast(2.dp.toPx())
-                    else 2.dp.toPx()
+                val height = kotlin.math.abs(yAt(value) - zero).coerceAtLeast(minimumBar)
+                val top = if (value < 0) zero else (zero - height).coerceAtLeast(0f)
                 val brush = when {
                     selected == index -> selectedColor
                     chart.partialBars[index] -> partial
                     else -> color
                 }
-                drawRect(brush, Offset((index + 0.13f) * slot, floor - height), Size(slot * 0.74f, height))
+                drawRect(brush, Offset((index + 0.13f) * slot, top), Size(slot * 0.74f, height))
             }
         }
     }
-    Text("0", style = MaterialTheme.typography.labelSmall)
+    Text(if (minimum < 0) "${format.format(minimum)} ${chart.unit}" else "0", style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable
