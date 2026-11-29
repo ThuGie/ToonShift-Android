@@ -309,7 +309,10 @@ class NasAlertAnswerActivity : Activity() {
     private var offlineRecognizer: org.vosk.Recognizer? = null
     private var offlineSpeech: org.vosk.android.SpeechService? = null
     private lateinit var downloadModel: Button
-    private val speechLanguage get() = Locale.getDefault().language
+    private val selectedLanguage get() = if (neuralEnabled())
+        alertPrefs().getString("gemini-language", Locale.getDefault().toLanguageTag())!!
+        else Locale.getDefault().toLanguageTag()
+    private val speechLanguage get() = GeminiVoice.replyLanguage(selectedLanguage)
     private var speaking = false
     @Volatile private var playbackGeneration = 0
     private val voiceCall = AtomicReference<Call?>()
@@ -519,10 +522,7 @@ class NasAlertAnswerActivity : Activity() {
                     }
                     try {
                         val response = GeminiVoice.json(call)
-                        val inline = response.getJSONArray("candidates").getJSONObject(0)
-                            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData")
-                        check(inline.getString("mimeType").startsWith("audio/L16"))
-                        val bytes = android.util.Base64.decode(inline.getString("data"), android.util.Base64.DEFAULT)
+                        val bytes = android.util.Base64.decode(GeminiVoice.audioData(response), android.util.Base64.DEFAULT)
                         playPcm(okio.Buffer().write(bytes), generation)
                     } finally {
                         voiceCall.compareAndSet(call, null)
@@ -533,7 +533,7 @@ class NasAlertAnswerActivity : Activity() {
             runOnUiThread {
                 if (!active || playbackGeneration != generation) return@runOnUiThread
                 voicePending = false
-                if (audio.isFailure) fallbackVoice() else voiceFinished()
+                if (audio.isFailure) fallbackVoice(audio.exceptionOrNull()) else voiceFinished()
             }
         }.start()
     }
@@ -610,10 +610,13 @@ class NasAlertAnswerActivity : Activity() {
         if (active && handsFree && send.isEnabled && pendingId == null) listenForReply()
     }
 
-    private fun fallbackVoice() {
+    private fun fallbackVoice(error: Throwable?) {
         if (!active) return
-        status.text = status.text.toString() + "\nGemini audio unavailable. Check your API key and voice settings, or select the on-device voice."
-        voiceFinished()
+        val detail = if (error is IllegalStateException) error.message.orEmpty()
+            else "Check your connection and Gemini voice settings."
+        status.text = status.text.toString() + "\n\nSpeech stopped. " + detail +
+            "\nTap Speak reply to continue, or choose the on-device voice in Settings."
+        // Keep the failure visible. Restarting hands-free listening replaces status immediately.
     }
 
     private fun listenForReply() {
@@ -655,7 +658,7 @@ class NasAlertAnswerActivity : Activity() {
         })
         local.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE,Locale.getDefault().toLanguageTag())
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE,selectedLanguage)
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true))
     }
 
@@ -736,7 +739,7 @@ class NasAlertAnswerActivity : Activity() {
         stopListening()
         clearProposal()
         perform("reply", JSONObject().put("question",text)
-            .put("alert_context",alert.take(180)).put("language",if (neuralEnabled()) alertPrefs().getString("gemini-language", Locale.getDefault().toLanguageTag())!! else Locale.getDefault().language)
+            .put("alert_context",alert.take(180)).put("language",GeminiVoice.replyLanguage(selectedLanguage))
             .put("history",org.json.JSONArray(history.toList()))) { result ->
             val answer = result.optString("answer")
             if (result.optBoolean("generated")) {
@@ -824,7 +827,7 @@ class NasAlertAnswerActivity : Activity() {
         active = true
         if (intent.getBooleanExtra("outgoing",false) && !outgoingStarted) {
             outgoingStarted = true
-            val language = if (neuralEnabled()) alertPrefs().getString("gemini-language", Locale.getDefault().toLanguageTag())!! else Locale.getDefault().language
+            val language = GeminiVoice.replyLanguage(selectedLanguage)
             perform("reply",JSONObject()
                 .put("question","I just called you. Answer the call with a short greeting and invite me to speak. Do not read out the dashboard or propose any action.")
                 .put("language",language)) { result ->

@@ -12,7 +12,14 @@ import java.util.concurrent.TimeUnit
 
 internal fun Context.geminiVault() = Vault(this, "gemini-key", "toonshift-gemini-v1")
 
+internal data class GeminiCatalogVoice(val id: String, val language: String)
+
 internal object GeminiVoice {
+    fun replyLanguage(tag: String): String = Locale.forLanguageTag(tag).language.ifBlank { "en" }
+
+    fun voicesForLanguage(voices: List<GeminiCatalogVoice>, language: String): List<GeminiCatalogVoice> =
+        voices.filter { it.language.equals(language.trim(), ignoreCase = true) }
+
     private val client = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
 
     fun request(key: String, path: String, body: JSONObject? = null): Call {
@@ -23,13 +30,18 @@ internal object GeminiVoice {
     }
 
     fun json(call: Call): JSONObject = call.execute().use {
-        check(it.isSuccessful) { "Gemini request failed (HTTP ${it.code})" }
+        check(it.isSuccessful) {
+            when (it.code) {
+                401, 403 -> "Gemini rejected the API key or model access. Check your key."
+                429 -> "Gemini request limit reached. Wait a moment and try again."
+                else -> "Gemini request failed (HTTP " + it.code + "). Try again."
+            }
+        }
         JSONObject(requireNotNull(it.body).string())
     }
 
-    fun catalog(key: String): Pair<List<String>, List<String>> {
-        val voices = mutableListOf<String>()
-        val languages = sortedSetOf<String>()
+    fun catalog(key: String): List<GeminiCatalogVoice> {
+        val voices = mutableListOf<GeminiCatalogVoice>()
         var page = ""
         val seen = mutableSetOf<String>()
         do {
@@ -38,15 +50,26 @@ internal object GeminiVoice {
             for (i in 0 until (entries?.length() ?: 0)) {
                 val item = entries!!.getJSONObject(i)
                 if (item.optString("type") == "prebuilt") {
-                    voices.add(item.getString("id"))
-                    item.optString("language_code").takeIf { it.isNotBlank() }?.let(languages::add)
+                    voices.add(GeminiCatalogVoice(item.getString("id"), item.optString("language_code")))
                 }
             }
             val next = response.optString("next_page_token")
             page = if (next.isBlank()) "" else "&page_token=" + java.net.URLEncoder.encode(next, "UTF-8")
         } while (page.isNotEmpty() && seen.add(page))
         check(voices.isNotEmpty()) { "No prebuilt voices returned" }
-        return voices.distinct() to languages.toList()
+        return voices.distinctBy { it.id }
+    }
+
+    fun audioData(response: JSONObject): String {
+        val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
+        val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
+        for (index in 0 until (parts?.length() ?: 0)) {
+            val audio = parts!!.optJSONObject(index)?.optJSONObject("inlineData") ?: continue
+            check(audio.optString("mimeType").startsWith("audio/L16") &&
+                audio.optString("mimeType").contains("rate=24000")) { "Gemini returned an unsupported audio format." }
+            return audio.getString("data").also { check(it.isNotBlank()) { "Gemini returned empty audio." } }
+        }
+        error("Gemini returned no speech audio. Try again.")
     }
 
     fun sentences(text: String, language: String): List<String> {
@@ -70,7 +93,6 @@ internal object GeminiVoice {
             JSONArray().put(JSONObject().put("text", "Read aloud in $language: $text")))))
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
                 .put("speechConfig", speech))
-        return request(key, "models/gemini-2.5-flash-preview-tts:generateContent", body)
+        return request(key, "models/gemini-3.8-flash-tts:generateContent", body)
     }
 }
-

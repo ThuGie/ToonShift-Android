@@ -34,8 +34,10 @@ class GeminiVoiceActivity : ComponentActivity() {
         var showKey by remember { mutableStateOf(false) }
         var voice by rememberSaveable { mutableStateOf(prefs.getString("gemini-voice", "Kore") ?: "Kore") }
         var language by rememberSaveable { mutableStateOf(prefs.getString("gemini-language", Locale.getDefault().toLanguageTag()) ?: "nl-NL") }
-        var voices by remember { mutableStateOf(emptyList<String>()) }
-        var languages by remember { mutableStateOf(emptyList<String>()) }
+        var catalogVoices by remember { mutableStateOf(emptyList<GeminiCatalogVoice>()) }
+        val languages = catalogVoices.map { it.language }.filter { it.isNotBlank() }.distinct().sorted()
+        val voices = GeminiVoice.voicesForLanguage(catalogVoices, language)
+        val selectedVoice = voices.firstOrNull { it.id.equals(voice, ignoreCase = true) } ?: voices.firstOrNull()
         var verifiedKey by remember { mutableStateOf("") }
         var loading by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf("") }
@@ -53,10 +55,8 @@ class GeminiVoiceActivity : ComponentActivity() {
             scope.launch {
                 try {
                     val catalog = withContext(Dispatchers.IO) { GeminiVoice.catalog(credential) }
-                    voices = catalog.first
-                    languages = catalog.second
+                    catalogVoices = catalog
                     verifiedKey = credential
-                    if (voice !in voices) voice = voices.first()
                     error = false
                     message = t.tr("Voice catalog updated.", "Stemmenlijst bijgewerkt.")
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -86,18 +86,9 @@ class GeminiVoiceActivity : ComponentActivity() {
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (message.isNotBlank()) Text(message, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-            if (voices.isNotEmpty()) {
+            if (catalogVoices.isNotEmpty()) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             SectionHeading(t.tr("Voice & language", "Stem en taal"))
-            ExposedDropdownMenuBox(voiceMenu, { if (voices.isNotEmpty()) voiceMenu = !voiceMenu }) {
-                OutlinedTextField(voice, {}, Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), readOnly = true,
-                    enabled = voices.isNotEmpty(), label = { Text(t.tr("Voice", "Stem")) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(voiceMenu) })
-                ExposedDropdownMenu(voiceMenu, { voiceMenu = false }) {
-                    voices.forEach { option -> DropdownMenuItem(text = { Text(option) },
-                        onClick = { voice = option; voiceMenu = false }) }
-                }
-            }
             ExposedDropdownMenuBox(languageMenu, { languageMenu = !languageMenu }) {
                 OutlinedTextField(language, { language = it }, Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryEditable),
                     label = { Text(t.tr("Language", "Taal")) },
@@ -109,6 +100,18 @@ class GeminiVoiceActivity : ComponentActivity() {
                     }, onClick = { language = tag; languageMenu = false }) }
                 }
             }
+            ExposedDropdownMenuBox(voiceMenu, { if (voices.isNotEmpty()) voiceMenu = !voiceMenu }) {
+                OutlinedTextField(selectedVoice?.id.orEmpty(), {}, Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), readOnly = true,
+                    enabled = voices.isNotEmpty(), label = { Text(t.tr("Voice", "Stem")) },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(voiceMenu) })
+                ExposedDropdownMenu(voiceMenu, { voiceMenu = false }) {
+                    voices.forEach { option -> DropdownMenuItem(text = { Text(option.id) },
+                        onClick = { voice = option.id; voiceMenu = false }) }
+                }
+            }
+            if (voices.isEmpty()) Text(t.tr("No voices are available for this language. Choose a language from the list.",
+                "Er zijn geen stemmen beschikbaar voor deze taal. Kies een taal uit de lijst."),
+                color = MaterialTheme.colorScheme.error)
             Text(t.tr("Reply text is sent to Google for speech, one sentence at a time.",
                 "Reactietekst wordt per zin naar Google gestuurd om voor te lezen."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -117,14 +120,14 @@ class GeminiVoiceActivity : ComponentActivity() {
                     val tag = Locale.Builder().setLanguageTag(language.trim()).build().toLanguageTag()
                     require(tag != "und")
                     geminiVault().save(listOf(Toon("gemini", "Gemini", "", "", verifiedKey, tag)))
-                    prefs.edit().putString("gemini-voice", voice).putString("gemini-language", tag)
+                    prefs.edit().putString("gemini-voice", requireNotNull(selectedVoice).id).putString("gemini-language", tag)
                         .putString("bliss-voice-mode", "gemini").apply()
                     finish()
                 } catch (_: Exception) {
                     error = true
                     message = t.tr("Couldn't save. Check the language tag and try again.", "Opslaan mislukt. Controleer de taalcode en probeer opnieuw.")
                 }
-            }, enabled = verifiedKey == key.trim() && verifiedKey.isNotBlank() && !loading,
+            }, enabled = verifiedKey == key.trim() && verifiedKey.isNotBlank() && selectedVoice != null && !loading,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(t.tr("Save & use Gemini", "Opslaan en Gemini gebruiken"))
             }

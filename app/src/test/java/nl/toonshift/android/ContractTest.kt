@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContractTest {
+    @Test fun selectedLanguageFiltersVoicesAndMatchesHomeReplyContract() {
+        val voices = listOf(GeminiCatalogVoice("dutch", "nl-NL"), GeminiCatalogVoice("english", "en-US"))
+        assertEquals(listOf(voices[0]), GeminiVoice.voicesForLanguage(voices, "nl-NL"))
+        assertEquals(listOf(voices[0]), GeminiVoice.voicesForLanguage(voices, "NL-nl"))
+        assertTrue(GeminiVoice.voicesForLanguage(voices, "de-DE").isEmpty())
+        assertEquals("nl", GeminiVoice.replyLanguage("nl-NL"))
+        assertEquals("en", GeminiVoice.replyLanguage("en-GB"))
+    }
+
+    @Test fun missingSentenceAudioHasAnActionableFailure() {
+        val failure = runCatching {
+            GeminiVoice.audioData(JSONObject("""{"candidates":[{"finishReason":"OTHER"}]}"""))
+        }.exceptionOrNull()
+        assertEquals("Gemini returned no speech audio. Try again.", failure?.message)
+        assertEquals("AAAA", GeminiVoice.audioData(JSONObject("""{
+            "candidates":[{"content":{"parts":[{"text":"metadata"},{"inlineData":{"mimeType":"audio/L16;codec=pcm;rate=24000","data":"AAAA"}}]}}]
+        }""")))
+    }
+
     @Test fun geminiSplitsDutchSpeechIntoOrderedSentences() {
         assertEquals(listOf("Hallo.", "De temperatuur is 20,5 graden.", "Wil je verwarmen?"),
             GeminiVoice.sentences("Hallo. De temperatuur is 20,5 graden. Wil je verwarmen?", "nl-NL"))
