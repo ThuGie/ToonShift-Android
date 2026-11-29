@@ -306,12 +306,14 @@ class NasAlertAnswerActivity : Activity() {
     private var speech: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
     private var offlineModel: org.vosk.Model? = null
+    private var offlineModelLanguage: String? = null
     private var offlineRecognizer: org.vosk.Recognizer? = null
     private var offlineSpeech: org.vosk.android.SpeechService? = null
     private lateinit var downloadModel: Button
     private val selectedLanguage get() = if (neuralEnabled())
         alertPrefs().getString("gemini-language", Locale.getDefault().toLanguageTag())!!
-        else Locale.getDefault().toLanguageTag()
+        else alertPrefs().getString("bliss-language", Locale.getDefault().toLanguageTag())!!
+    private val listeningLabel get() = "Listening · " + Locale.forLanguageTag(selectedLanguage).getDisplayName(Locale.getDefault())
     private val speechLanguage get() = GeminiVoice.replyLanguage(selectedLanguage)
     private var speaking = false
     @Volatile private var playbackGeneration = 0
@@ -468,6 +470,7 @@ class NasAlertAnswerActivity : Activity() {
                 val selected = offline.firstOrNull { it.name == savedVoice } ?: offline.firstOrNull()
                 if (selected != null) {
                     engine.voice = selected
+                    if (!neuralEnabled()) alertPrefs().edit().putString("bliss-language", selected.locale.toLanguageTag()).apply()
                     engine.setSpeechRate(0.94f)
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) = Unit
@@ -638,7 +641,7 @@ class NasAlertAnswerActivity : Activity() {
         }
         recognizer = local
         local.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { status.text = "Listening…" }
+            override fun onReadyForSpeech(params: Bundle?) { status.text = listeningLabel }
             override fun onResults(results: Bundle?) {
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 acceptTranscript(text)
@@ -680,6 +683,13 @@ class NasAlertAnswerActivity : Activity() {
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun startOfflineReply() {
+        if (!OfflineSpeechModel.supports(speechLanguage)) {
+            downloadModel.visibility = android.view.View.GONE
+            status.text = "On-device recognition is unavailable for " +
+                Locale.forLanguageTag(selectedLanguage).getDisplayName(Locale.getDefault()) +
+                ". Install that language in Android speech settings, or type a reply."
+            return
+        }
         val modelPath = OfflineSpeechModel.installed(this,speechLanguage)
         if (modelPath == null) {
             downloadModel.visibility = android.view.View.VISIBLE
@@ -693,6 +703,11 @@ class NasAlertAnswerActivity : Activity() {
         offlineSpeech = null
         offlineRecognizer = null
         try {
+            if (offlineModelLanguage != speechLanguage) {
+                offlineModel?.close()
+                offlineModel = null
+                offlineModelLanguage = speechLanguage
+            }
             val model = offlineModel ?: org.vosk.Model(modelPath.absolutePath).also { offlineModel = it }
             val decoder = org.vosk.Recognizer(model,16_000f).also { offlineRecognizer = it }
             val service = org.vosk.android.SpeechService(decoder,16_000f).also { offlineSpeech = it }
@@ -716,7 +731,7 @@ class NasAlertAnswerActivity : Activity() {
                     if (!finished && offlineSpeech === service && active) status.text = "No speech recognized. Tap Speak reply again."
                 }
             }
-            if (service.startListening(listener,12_000)) status.text = "Listening offline…"
+            if (service.startListening(listener,12_000)) status.text = listeningLabel + " · offline"
         } catch (_: Exception) {
             status.text = "Could not start offline recognition. You can type a reply."
         }

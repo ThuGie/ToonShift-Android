@@ -72,7 +72,9 @@ class BlissVoiceActivity : ComponentActivity() {
                         TextToSpeech.QUEUE_FLUSH, null, "bliss-preview")
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(t.tr("Preview voice", "Stem beluisteren")) }
                 Button(onClick = {
-                    alertPrefs().edit().putString("bliss-voice", selected).putString("bliss-voice-mode", "offline").apply()
+                    alertPrefs().edit().putString("bliss-voice", selected)
+                        .putString("bliss-language", (current ?: voices.first()).locale.toLanguageTag())
+                        .putString("bliss-voice-mode", "offline").apply()
                     finish()
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(t.tr("Use on-device voice", "Stem op dit apparaat gebruiken")) }
             }

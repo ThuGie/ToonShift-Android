@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContractTest {
+    @Test fun offlineRecognitionNeverSubstitutesAnUnsupportedLanguage() {
+        assertTrue(OfflineSpeechModel.supports(GeminiVoice.replyLanguage("nl-NL")))
+        assertTrue(OfflineSpeechModel.supports(GeminiVoice.replyLanguage("en-GB")))
+        assertFalse(OfflineSpeechModel.supports(GeminiVoice.replyLanguage("de-DE")))
+        assertFalse(OfflineSpeechModel.supports(GeminiVoice.replyLanguage("fr-FR")))
+    }
+
     @Test fun selectedLanguageFiltersVoicesAndMatchesHomeReplyContract() {
         val voices = listOf(GeminiCatalogVoice("dutch", "nl-NL"), GeminiCatalogVoice("english", "en-US"))
         assertEquals(listOf(voices[0]), GeminiVoice.voicesForLanguage(voices, "nl-NL"))

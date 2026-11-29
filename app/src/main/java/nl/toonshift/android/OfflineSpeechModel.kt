@@ -13,10 +13,16 @@ internal object OfflineSpeechModel {
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(12, TimeUnit.MINUTES).build()
 
-    private fun name(language: String) =
-        if (language == "nl") "vosk-model-small-nl-0.22" else "vosk-model-small-en-us-0.15"
+    fun supports(language: String) = language in setOf("nl", "en")
+
+    private fun name(language: String) = when (language) {
+        "nl" -> "vosk-model-small-nl-0.22"
+        "en" -> "vosk-model-small-en-us-0.15"
+        else -> error("No bundled offline recognition model for this language")
+    }
 
     fun installed(context: Context, language: String): File? {
+        if (!supports(language)) return null
         val dir = File(context.noBackupFilesDir, "speech/" + name(language))
         return dir.takeIf { File(it, "am/final.mdl").isFile && File(it, ".complete").isFile }
     }
