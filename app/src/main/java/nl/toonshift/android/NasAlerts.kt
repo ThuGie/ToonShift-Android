@@ -73,64 +73,13 @@ internal fun Activity.resumeNasListening() {
     startForegroundService(Intent(this, NasAlertService::class.java))
 }
 
-private fun TextToSpeech.offlineVoices(): List<Voice> =
+internal fun TextToSpeech.offlineVoices(): List<Voice> =
     voices.orEmpty().filter { !it.isNetworkConnectionRequired &&
         TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
         .sortedWith(compareByDescending<Voice> { it.locale == Locale.getDefault() }
             .thenByDescending { it.locale.language == Locale.getDefault().language }
             .thenByDescending { it.locale.language == "en" }
             .thenByDescending { it.quality }.thenBy { it.latency }.thenBy { it.name })
-
-class BlissVoiceActivity : Activity() {
-    private var engine: TextToSpeech? = null
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
-        val status = TextView(this).apply { text = "Loading offline voices…"; textSize = 18f }
-        val options = android.widget.Spinner(this)
-        val preview = Button(this).apply { text = "Preview voice"; isEnabled = false }
-        val save = Button(this).apply { text = "Use this voice"; isEnabled = false }
-        listOf(status,options,preview,save).forEach { panel.addView(it) }
-        setContentView(panel)
-        engine = TextToSpeech(this) { result ->
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                val tts = engine
-                val voices = if (result == TextToSpeech.SUCCESS) tts?.offlineVoices().orEmpty() else emptyList()
-                if (tts == null || voices.isEmpty()) {
-                    status.text = "No offline voices are installed. Add an offline voice in Android’s text-to-speech settings."
-                    return@runOnUiThread
-                }
-                status.text = "Bliss voice"
-                val labels = listOf("Automatic · best match") + voices.map {
-                    "${it.locale.getDisplayName(Locale.getDefault())} · ${it.name}"
-                }
-                options.adapter = android.widget.ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,labels)
-                val savedVoice = alertPrefs().getString("bliss-voice",null)
-                options.setSelection(voices.indexOfFirst { it.name == savedVoice } + 1)
-                preview.isEnabled = true
-                save.isEnabled = true
-                preview.setOnClickListener {
-                    val voice = voices.getOrNull(options.selectedItemPosition - 1) ?: voices.first()
-                    tts.voice = voice
-                    tts.setSpeechRate(0.94f)
-                    val sample = if (voice.locale.language == "nl") "Dit is een voorbeeld van de stem van Bliss."
-                        else "This is a preview of the Bliss voice."
-                    tts.speak(sample,TextToSpeech.QUEUE_FLUSH,null,"bliss-preview")
-                }
-                save.setOnClickListener {
-                    val selected = voices.getOrNull(options.selectedItemPosition - 1)
-                    alertPrefs().edit().putString("bliss-voice",selected?.name).apply()
-                    finish()
-                }
-            }
-        }
-    }
-
-    override fun onPause() { engine?.stop(); super.onPause() }
-    override fun onDestroy() { engine?.shutdown(); super.onDestroy() }
-}
 
 internal data class AlertConfig(val url: String, val key: String, val pin: String) {
     fun client(): OkHttpClient {
@@ -390,7 +339,7 @@ class NasAlertAnswerActivity : Activity() {
             text = "Bliss"
             textSize = 34f
             gravity = android.view.Gravity.CENTER
-            setTextColor(0xffedf5ff.toInt())
+            setTextColor(0xffe4f1ed.toInt())
         }
         val avatar = TextView(this).apply {
             text = "B"
@@ -402,21 +351,17 @@ class NasAlertAnswerActivity : Activity() {
                 setColor(0xff8adfc9.toInt())
             }
         }
-        val note = TextView(this).apply {
-            text = "TOONSHIFT HOME"
-            textSize = 12f
-            letterSpacing = 0.16f
-            gravity = android.view.Gravity.CENTER
-            setTextColor(0xffa7bfd6.toInt())
-        }
         status = TextView(this).apply {
             textSize = 17f
             gravity = android.view.Gravity.CENTER
-            setTextColor(0xffd5e4f5.toInt())
+            setTextColor(0xffe4f1ed.toInt())
             text = if (outgoing) "Calling Bliss…" else alert.ifBlank { "Voice greeting unavailable" }
         }
         reply = EditText(this).apply {
             hint = "Reply, e.g. lower the room temperature"
+            setTextColor(0xffe4f1ed.toInt())
+            setHintTextColor(0xffafc7c0.toInt())
+            minHeight = (56 * resources.displayMetrics.density).toInt()
             filters = arrayOf(android.text.InputFilter.LengthFilter(450))
         }
         send = Button(this).apply { text = "Send reply"; setOnClickListener { sendReply() } }
@@ -452,6 +397,7 @@ class NasAlertAnswerActivity : Activity() {
         val voice = Button(this).apply { text = "Speak reply"; setOnClickListener { listenForReply() } }
         val automatic = android.widget.Switch(this).apply {
             text = "Hands-free"
+            setTextColor(0xffe4f1ed.toInt())
             isChecked = handsFree
             setOnCheckedChangeListener { _, enabled ->
                 handsFree = enabled
@@ -483,18 +429,31 @@ class NasAlertAnswerActivity : Activity() {
         send.visibility = android.view.View.GONE
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
         val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
-            listOf(voice,keyboard,close).forEach { addView(it) }
+            listOf(voice,keyboard,close).forEach {
+                addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            }
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(0xff0e1726.toInt())
-            setPadding(dp(24),dp(44),dp(24),dp(24))
+            setBackgroundColor(0xff111e1c.toInt())
+            setPadding(dp(24),dp(24),dp(24),dp(24))
+        }
+        listOf(voice, keyboard, send, approve, dismissProposal, downloadModel).forEach {
+            it.backgroundTintList = android.content.res.ColorStateList.valueOf(0xff254b42.toInt())
+            it.setTextColor(0xffe4f1ed.toInt())
+            it.minHeight = dp(48)
+            it.isAllCaps = false
         }
         val avatarLayout = LinearLayout.LayoutParams(dp(100),dp(100)).apply { bottomMargin = dp(14) }
+        val face = resources.getFont(R.font.inter)
+        listOf(heading, status, reply, send, approve, dismissProposal, downloadModel, voice, automatic, close, keyboard).forEach {
+            it.typeface = face
+        }
         panel.addView(avatar,avatarLayout)
-        listOf(note,heading,status,controls,automatic,downloadModel,approve,dismissProposal,reply,send).forEach { view ->
+        listOf(heading,status,controls,automatic,downloadModel,approve,dismissProposal,reply,send).forEach { view ->
             panel.addView(view,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(10) })
         }
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(panel) })

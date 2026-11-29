@@ -86,6 +86,7 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
     val selected = toons.firstOrNull { it.id == selectedId }
     var screen by rememberSaveable { mutableIntStateOf(if (selected == null) 2 else 0) }
     var message by rememberSaveable { mutableStateOf(if (stored.isFailure) t.tr("Stored credentials could not be opened. Pair again.", "Opgeslagen gegevens konden niet worden geopend. Koppel opnieuw.") else "") }
+    var showPairing by rememberSaveable { mutableStateOf(false) }
     var phoneName by rememberSaveable { mutableStateOf("Android") }
     var revokeId by rememberSaveable { mutableStateOf<String?>(null) }
     val phase by pairing.phase.collectAsStateWithLifecycle()
@@ -176,7 +177,7 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize().systemBarsPadding(),
+        modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Surface(color = MaterialTheme.colorScheme.surface) {
@@ -184,12 +185,12 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, windowInsets = WindowInsets(0, 0, 0, 0)) {
+            if (LocalConfiguration.current.screenWidthDp < 600) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, windowInsets = WindowInsets(0, 0, 0, 0)) {
                 listOf(
                     0 to t.tr("Home", "Thuis"),
                     3 to t.tr("Energy", "Energie"),
                     1 to t.tr("Schedule", "Programma"),
-                    2 to t.tr("Devices", "Apparaten")
+                    2 to t.tr("Settings", "Instellingen")
                 ).forEach { (index, label) ->
                     NavigationBarItem(selected = screen == index, onClick = { screen = index; message = "" },
                         icon = { NavSymbol(index) },
@@ -199,7 +200,15 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
         }
     ) { padding ->
         val scroll = key(screen) { rememberScrollState() }
-        Box(Modifier.padding(padding).fillMaxSize().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
+        Row(Modifier.padding(padding).fillMaxSize()) {
+        if (LocalConfiguration.current.screenWidthDp >= 600) NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+            listOf(0 to t.tr("Home", "Thuis"), 3 to t.tr("Energy", "Energie"),
+                1 to t.tr("Schedule", "Programma"), 2 to t.tr("Settings", "Instellingen")).forEach { (index, label) ->
+                NavigationRailItem(selected = screen == index, onClick = { screen = index; message = "" },
+                    icon = { NavSymbol(index) }, label = { Text(label) }, enabled = index == 2 || device != null)
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 660.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(15.dp)) {
             if (message.isNotBlank() && screen != 3) Surface(
@@ -212,12 +221,24 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
                 1 -> if (api != null && device != null) Programme(api, device, connected, t) { message = it }
                 3 -> if (api != null && device != null) EnergyScreen(api, device, t)
                 else -> {
-                    PageHeading(t.tr("Devices","Apparaten"),
-                        t.tr("Manage paired Toons and phone access.", "Beheer gekoppelde Toons en telefoontoegang."))
-                    val context = androidx.compose.ui.platform.LocalContext.current
-                    OutlinedButton(onClick = { context.startActivity(android.content.Intent(context, NasAlertsActivity::class.java)) }) {
-                        Text(t.tr("NAS alerts", "NAS-meldingen"))
+                    PageHeading(t.tr("Settings","Instellingen"))
+                    val context = LocalContext.current
+                    SectionHeading(t.tr("Voice & assistant", "Stem en assistent"))
+                    SettingsRow("Gemini TTS", t.tr("API key, voice and language", "API-sleutel, stem en taal")) {
+                        context.startActivity(android.content.Intent(context, GeminiVoiceActivity::class.java))
                     }
+                    HorizontalDivider()
+                    SettingsRow(t.tr("On-device voice", "Stem op dit apparaat"),
+                        t.tr("Choose an installed voice for Bliss", "Kies een geïnstalleerde stem voor Bliss")) {
+                        context.startActivity(android.content.Intent(context, BlissVoiceActivity::class.java))
+                    }
+                    HorizontalDivider()
+                    SettingsRow(t.tr("ToonShift Home", "ToonShift Home"),
+                        t.tr("NAS connection, calls and notifications", "NAS-verbinding, oproepen en meldingen")) {
+                        context.startActivity(android.content.Intent(context, NasAlertsActivity::class.java))
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    SectionHeading(t.tr("Paired Toons", "Gekoppelde Toons"))
                     toons.forEach { item ->
                         WorkspacePanel {
                             Row(Modifier.fillMaxWidth(),
@@ -232,7 +253,14 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
                             }
                         }
                     }
-                    when (val progress = phase) {
+                    if (toons.isEmpty()) Text(t.tr("Pair a Toon to view your home and control the heating.",
+                        "Koppel een Toon om je huis te bekijken en de verwarming te bedienen."),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!showPairing && phase == PairingPhase.Idle) {
+                        OutlinedButton(onClick = { showPairing = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(t.tr("Pair a Toon", "Toon koppelen"))
+                        }
+                    } else when (val progress = phase) {
                         PairingPhase.Connecting -> {
                             WorkspacePanel {
                                 SectionHeading(t.tr("Connecting to your Toon","Verbinden met je Toon"))
@@ -289,6 +317,7 @@ private fun ToonApp(vault: Vault, pairing: PairingViewModel, dutch: Boolean) {
         }
         }
     }
+    }
     toons.firstOrNull { it.id == revokeId }?.let { item ->
         AlertDialog(
             onDismissRequest = { revokeId = null },
@@ -326,6 +355,7 @@ private fun PairingStep(number: String, label: String, detail: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Thermostat(toon: Toon, t: TextKit, status: JSONObject?, last: Instant?, reachableAt: Instant?,
                        connected: Boolean, working: Boolean, pendingTarget: Int?, write: (String, JSONObject) -> Unit) {
@@ -402,7 +432,7 @@ private fun Thermostat(toon: Toon, t: TextKit, status: JSONObject?, last: Instan
             }
         }
     }
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick={hold=true}, enabled=connected && !working) { Text(t.tr("Hold preset","Stand vasthouden")) }
         TextButton(onClick={write("/v1/schedule",JSONObject().put("enabled", programmed!="1"))},
             enabled=connected && !working && programmed!=null) {
@@ -473,10 +503,14 @@ private fun Programme(api: ToonApi, toon: Toon, connected: Boolean, t: TextKit, 
     PageHeading(t.tr("Weekly schedule","Weekprogramma"), toon.zone)
     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         itemsIndexed(t.days) { index, name ->
-            FilterChip(selected=day==index,onClick={day=index},label={Text(name)})
+            FilterChip(selected=day==index,onClick={day=index},modifier=Modifier.heightIn(min=48.dp),label={Text(name)})
         }
     }
-    if (!connected) StatusPill(t.tr("Disconnected","Niet verbonden"), false)
+    if (!connected) {
+        StatusPill(t.tr("Disconnected","Niet verbonden"), false)
+        Text(t.tr("Connect to your Toon to view and edit its schedule.", "Maak verbinding met je Toon om het programma te bekijken en te bewerken."),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     val daily = remember(slots, day) { slots.filter { it.start / 1440 == day } }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -487,15 +521,16 @@ private fun Programme(api: ToonApi, toon: Toon, connected: Boolean, t: TextKit, 
         if (daily.isEmpty()) Text(t.tr("No periods on this day","Geen perioden op deze dag"))
         daily.forEachIndexed { index, slot ->
             if (index > 0) HorizontalDivider()
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("${minutesText(slot.start)} – ${minutesText(slot.end)}" + if(slot.end/1440 != day) " · ${t.days[(slot.end/1440)%7]}" else "",
                         style=MaterialTheme.typography.titleMedium)
                     Text(t.presets.getOrNull(slot.preset) ?: "—", style = MaterialTheme.typography.bodyMedium)
                 }
-                TextButton(onClick={original=slot;editing=true},enabled=ready) {Text(t.tr("Edit","Bewerken"))}
-                TextButton(onClick={removing=slot},enabled=ready) {Text(t.tr("Delete","Verwijderen"))}
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick={original=slot;editing=true},enabled=ready) {Text(t.tr("Edit period","Periode bewerken"))}
+                    TextButton(onClick={removing=slot},enabled=ready) {Text(t.tr("Delete","Verwijderen"), color=MaterialTheme.colorScheme.error)}
+                }
             }
         }
     }

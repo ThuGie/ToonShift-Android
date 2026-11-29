@@ -1,10 +1,6 @@
 package nl.toonshift.android
 
-import android.app.Activity
-import android.os.Bundle
 import android.content.Context
-import android.text.InputType
-import android.widget.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -29,6 +25,28 @@ internal object GeminiVoice {
     fun json(call: Call): JSONObject = call.execute().use {
         check(it.isSuccessful) { "Gemini request failed (HTTP ${it.code})" }
         JSONObject(requireNotNull(it.body).string())
+    }
+
+    fun catalog(key: String): Pair<List<String>, List<String>> {
+        val voices = mutableListOf<String>()
+        val languages = sortedSetOf<String>()
+        var page = ""
+        val seen = mutableSetOf<String>()
+        do {
+            val response = json(request(key, "voices?page_size=100$page"))
+            val entries = response.optJSONArray("voices")
+            for (i in 0 until (entries?.length() ?: 0)) {
+                val item = entries!!.getJSONObject(i)
+                if (item.optString("type") == "prebuilt") {
+                    voices.add(item.getString("id"))
+                    item.optString("language_code").takeIf { it.isNotBlank() }?.let(languages::add)
+                }
+            }
+            val next = response.optString("next_page_token")
+            page = if (next.isBlank()) "" else "&page_token=" + java.net.URLEncoder.encode(next, "UTF-8")
+        } while (page.isNotEmpty() && seen.add(page))
+        check(voices.isNotEmpty()) { "No prebuilt voices returned" }
+        return voices.distinct() to languages.toList()
     }
 
     fun sentences(text: String, language: String): List<String> {
@@ -56,89 +74,3 @@ internal object GeminiVoice {
     }
 }
 
-class GeminiVoiceActivity : Activity() {
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        val prefs = alertPrefs()
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(28,28,28,28) }
-        val key = EditText(this).apply {
-            hint = "Gemini API key"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(geminiVault().load().firstOrNull()?.token.orEmpty())
-        }
-        val status = TextView(this)
-        val voice = Spinner(this)
-        val language = AutoCompleteTextView(this).apply {
-            hint = "Language tag, e.g. nl-NL, en-GB, de-DE"
-            setText(prefs.getString("gemini-language", Locale.getDefault().toLanguageTag()))
-        }
-        var ids = listOf<String>()
-        var verifiedKey = ""
-        val refresh = Button(this).apply { text = "Load live Gemini voices" }
-        val save = Button(this).apply { text = "Use Gemini voice"; isEnabled = false }
-        refresh.setOnClickListener {
-            save.isEnabled = false
-            refresh.isEnabled = false
-            status.text = "Loading voices…"
-            val credential = key.text.toString().trim()
-            Thread {
-                val result = runCatching {
-                    val found = mutableListOf<String>()
-                    val languages = sortedSetOf<String>()
-                    var page = ""
-                    val seen = mutableSetOf<String>()
-                    do {
-                        val response = GeminiVoice.json(GeminiVoice.request(credential, "voices?page_size=100$page"))
-                        val entries = response.optJSONArray("voices")
-                        for (i in 0 until (entries?.length() ?: 0)) {
-                            val item = entries!!.getJSONObject(i)
-                            if (item.optString("type") == "prebuilt") {
-                                found.add(item.getString("id"))
-                                item.optString("language_code").takeIf { it.isNotBlank() }?.let(languages::add)
-                            }
-                        }
-                        val next = response.optString("next_page_token")
-                        page = if (next.isBlank()) "" else "&page_token=" + java.net.URLEncoder.encode(next, "UTF-8")
-                    } while (page.isNotEmpty() && seen.add(page))
-                    check(found.isNotEmpty()) { "No prebuilt voices returned" }
-                    found.distinct() to languages.toList()
-                }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    refresh.isEnabled = true
-                    result.onSuccess {
-                        ids = it.first
-                        verifiedKey = credential
-                        language.setAdapter(ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, it.second))
-                        language.threshold = 0
-                        language.setOnClickListener { language.showDropDown() }
-                        voice.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ids)
-                        voice.setSelection(ids.indexOf(prefs.getString("gemini-voice", "Kore")).coerceAtLeast(0))
-                        save.isEnabled = true
-                        status.text = "Choose a voice and language. Speech is sent to Google one sentence at a time."
-                    }.onFailure { status.text = it.message ?: "Could not load voices" }
-                }
-            }.start()
-        }
-        save.setOnClickListener {
-            if (key.text.toString().trim() != verifiedKey) {
-                status.text = "Load voices again after changing the key"
-                return@setOnClickListener
-            }
-            val tag = language.text.toString().trim()
-            if (Locale.forLanguageTag(tag).language.isBlank()) { status.text = "Enter a language tag"; return@setOnClickListener }
-            geminiVault().save(listOf(Toon("gemini", "Gemini", "", "", verifiedKey, tag)))
-            prefs.edit().putString("gemini-voice", ids[voice.selectedItemPosition])
-                .putString("gemini-language", tag).putString("bliss-voice-mode", "gemini").apply()
-            finish()
-        }
-        val remove = Button(this).apply { text = "Remove Gemini key and use on-device voice" }
-        remove.setOnClickListener {
-            geminiVault().save(emptyList())
-            prefs.edit().putString("bliss-voice-mode", "offline").apply()
-            finish()
-        }
-        listOf(key,refresh,voice,language,save,remove,status).forEach(layout::addView)
-        setContentView(ScrollView(this).apply { addView(layout) })
-    }
-}

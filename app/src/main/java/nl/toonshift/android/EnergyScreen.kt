@@ -105,6 +105,7 @@ internal data class UsageSnapshot(val electricity: LiveEnergy?, val gas: LiveEne
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
     var meter by rememberSaveable(toon.id) { mutableStateOf(EnergyMeter.Electricity) }
@@ -168,7 +169,10 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
     }
     WorkspacePanel(emphasized = true) {
         SectionHeading(t.tr("Meter readings", "Meterstanden"))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            maxItemsInEachRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f ||
+                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 1 else 2) {
             val status = if (liveLoading) t.tr("Loading…", "Laden…") else t.tr("Unavailable", "Niet beschikbaar")
             val watts = current?.electricity
             MeterValue(Modifier.weight(1f), t.tr("Electricity", "Elektriciteit"),
@@ -189,15 +193,13 @@ internal fun EnergyScreen(api: ToonApi, toon: Toon, t: TextKit) {
     SectionHeading(t.tr("Usage history", "Verbruiksgeschiedenis"))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(EnergyMeter.entries, key = { it.id }) { option ->
-            FilterChip(selected = meter == option, onClick = { meter = option }, label = { Text(t.tr(option.en, option.nl)) })
+            FilterChip(selected = meter == option, onClick = { meter = option }, modifier = Modifier.heightIn(min = 48.dp), label = { Text(t.tr(option.en, option.nl)) })
         }
     }
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        EnergyPeriod.entries.forEachIndexed { index, option ->
-            SegmentedButton(selected = period == option, onClick = { period = option },
-                shape = SegmentedButtonDefaults.itemShape(index, EnergyPeriod.entries.size),
-                icon = {},
-                label = { Text(t.tr(option.en, option.nl), maxLines = 1) })
+    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(EnergyPeriod.entries, key = { it.id }) { option ->
+            FilterChip(selected = period == option, onClick = { period = option },
+                modifier = Modifier.heightIn(min = 48.dp), label = { Text(t.tr(option.en, option.nl)) })
         }
     }
     val history = chart

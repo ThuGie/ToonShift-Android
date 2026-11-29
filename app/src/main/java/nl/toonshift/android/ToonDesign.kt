@@ -21,6 +21,10 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.style.TextOverflow
 
 private val light = lightColorScheme(
     primary = Color(0xFF126054), onPrimary = Color.White,
@@ -60,7 +64,7 @@ internal fun ToonTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) dark else light,
         typography = typography,
-        shapes = Shapes(medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(22.dp)),
+        shapes = Shapes(medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp)),
         content = content
     )
 }
@@ -77,7 +81,7 @@ internal fun AppMasthead(device: Toon?, t: TextKit, pickDevice: () -> Unit) {
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 124.dp))
                 Spacer(Modifier.width(5.dp))
-                Text("⌄")
+                Chevron(down = true)
             }
         }
     }
@@ -88,6 +92,45 @@ internal fun PageHeading(title: String, subtitle: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(title, style = MaterialTheme.typography.headlineMedium)
         subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+@Composable
+internal fun Chevron(down: Boolean = false) {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(20.dp)) {
+        val path = Path().apply {
+            if (down) { moveTo(size.width * .25f, size.height * .4f); lineTo(size.width * .5f, size.height * .65f); lineTo(size.width * .75f, size.height * .4f) }
+            else { moveTo(size.width * .4f, size.height * .25f); lineTo(size.width * .65f, size.height * .5f); lineTo(size.width * .4f, size.height * .75f) }
+        }
+        drawPath(path, color, style = Stroke(2.dp.toPx()))
+    }
+}
+
+@Composable
+internal fun SettingsRow(title: String, detail: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 76.dp).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Chevron()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SettingsPage(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Scaffold(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().imePadding(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = { TopAppBar(title = { Text(title) }, navigationIcon = {
+            TextButton(onClick = back) { Text(if (java.util.Locale.getDefault().language == "nl") "Terug" else "Back") }
+        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)) }) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+        }
     }
 }
 
@@ -147,8 +190,10 @@ internal fun NavSymbol(tab: Int) {
                 drawLine(color, pt(16, 3), pt(16, 7), stroke.width)
             }
             else -> {
-                drawRect(color, pt(6, 3), Size(12*u, 18*u), style = stroke)
-                drawLine(color, pt(10, 17), pt(14, 17), stroke.width)
+                for ((y, x) in listOf(6 to 8, 12 to 16, 18 to 10)) {
+                    drawLine(color, pt(3, y), pt(21, y), stroke.width)
+                    drawCircle(color, 2.5f * u, pt(x, y), style = stroke)
+                }
             }
         }
     }

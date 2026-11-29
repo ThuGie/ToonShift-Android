@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -55,6 +56,7 @@ class NasAlertsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent { ToonTheme { NasSettings() } }
     }
 
@@ -118,13 +120,13 @@ class NasAlertsActivity : ComponentActivity() {
             if (it) start() else message = tr("Allow notifications to receive calls.","Sta meldingen toe om oproepen te ontvangen.")
         }
 
-        Surface(Modifier.fillMaxSize().systemBarsPadding(), color = MaterialTheme.colorScheme.background) {
-            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),contentAlignment = Alignment.TopCenter) {
-                Column(Modifier.widthIn(max = 620.dp).fillMaxWidth().padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    TextButton(onClick = { finish() }) { Text(tr("‹ Devices","‹ Apparaten")) }
-                    PageHeading(tr("NAS alerts","NAS-meldingen"),tr("Connection, incoming calls, and Bliss’s voice.","Verbinding, inkomende oproepen en de stem van Bliss."))
-                    WorkspacePanel {
+        SettingsPage("ToonShift Home", { finish() }) {
+                    SettingsRow(tr("Bliss voice", "Stem van Bliss"),
+                        if (mode == "gemini") tr("Gemini · voice and language settings", "Gemini · instellingen voor stem en taal")
+                        else tr("On-device voice · set up Gemini", "Stem op dit apparaat · Gemini instellen")) {
+                        startActivity(Intent(this@NasAlertsActivity, GeminiVoiceActivity::class.java))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically) {
                             SectionHeading(tr("Connection","Verbinding"))
@@ -142,13 +144,13 @@ class NasAlertsActivity : ComponentActivity() {
                                 label={Text(tr("HTTPS address (optional)","HTTPS-adres (optioneel)"))},singleLine=true)
                         }
                         if (message.isNotBlank()) Text(message,style=MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(modifier = Modifier.fillMaxWidth(), onClick = {
                                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 else start()
                             }) { Text(tr("Start listening","Luisteren starten")) }
-                            OutlinedButton(onClick = {
+                            if (saved != null && prefs.getBoolean(NAS_LISTENING, false)) OutlinedButton(onClick = {
                                 prefs.edit().putBoolean(NAS_LISTENING, false)
                                     .putString("status", "Alerts are off.").apply()
                                 stopService(Intent(this@NasAlertsActivity,NasAlertService::class.java))
@@ -158,9 +160,10 @@ class NasAlertsActivity : ComponentActivity() {
                         if (saved != null && !editConnection)
                             TextButton(onClick = { editConnection = true }) { Text(tr("Edit connection","Verbinding aanpassen")) }
                     }
-                    WorkspacePanel {
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SectionHeading(tr("Incoming calls","Inkomende oproepen"))
-                        Button(enabled = saved != null, onClick = {
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = saved != null, onClick = {
                             startActivity(Intent(this@NasAlertsActivity,NasAlertAnswerActivity::class.java)
                                 .putExtra("outgoing",true))
                         }) { Text(tr("Call Bliss","Bel Bliss")) }
@@ -173,33 +176,6 @@ class NasAlertsActivity : ComponentActivity() {
                             startActivity(intent.putExtra(Settings.EXTRA_APP_PACKAGE,packageName))
                         }) { Text(tr("Ringtone and notifications","Beltoon en meldingen")) }
                     }
-                    WorkspacePanel {
-                        SectionHeading(tr("Bliss voice","Stem van Bliss"))
-                        OutlinedButton(onClick={startActivity(Intent(this@NasAlertsActivity,GeminiVoiceActivity::class.java))}) {
-                            Text(tr("Gemini API key and voice", "Gemini API-sleutel en stem"))
-                        }
-                        val voices = listOf(
-                            "gemini" to "Gemini TTS",
-                            "offline" to tr("On-device voice","Stem op dit apparaat"),
-                        )
-                        voices.forEach { (id,label) ->
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                RadioButton(enabled=id != "gemini" || runCatching { geminiVault().load().isNotEmpty() }.getOrDefault(false), selected=id == mode,onClick={
-                                    mode = id
-                                    prefs.edit().putString("bliss-voice-mode",id).apply()
-                                })
-                                Text(label)
-                            }
-                        }
-                        Text(tr("Gemini speaks your selected language. Add your API key to choose a voice.",
-                            "Gemini spreekt de gekozen taal. Voeg je API-sleutel toe om een stem te kiezen."),
-                            style=MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick={startActivity(Intent(this@NasAlertsActivity,BlissVoiceActivity::class.java))}) {
-                            Text(tr("Preview installed voices","Geïnstalleerde stemmen beluisteren"))
-                        }
-                    }
-                }
-            }
         }
     }
 }

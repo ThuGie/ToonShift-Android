@@ -1,0 +1,9 @@
+Remaining visual verification
+- Check tablet layout, dark mode and 1.3x text on an emulator or device.
+- Check Climate, Energy and Schedule with a paired Toon and live data.
+- Review the Bliss call screen with long Dutch replies and the keyboard open.
+
+Verified for this release
+- Settings exposes Gemini TTS directly.
+- Gemini API-key form and live voice catalog work in the Android emulator.
+- Voice settings use the shared app theme.
