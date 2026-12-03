@@ -10,8 +10,8 @@ android {
         applicationId = "nl.toonshift.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.4.22"
+        versionCode = 28
+        versionName = "0.4.23"
     }
     buildFeatures { compose = true }
     compileOptions {

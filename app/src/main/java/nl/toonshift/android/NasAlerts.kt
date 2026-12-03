@@ -10,6 +10,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -44,6 +45,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
+import org.json.JSONArray
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
@@ -53,17 +58,23 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.X509TrustManager
 
 internal fun Context.alertVault() = Vault(this, "nas-alert-config", "toonshift-nas-alert-v1")
 internal fun Context.alertPrefs() = getSharedPreferences("nas-alert-status", Context.MODE_PRIVATE)
+internal fun Context.savedNasConnections(): List<Toon> {
+    val saved = runCatching { alertVault().load() }.getOrDefault(emptyList())
+    val primary = saved.firstOrNull() ?: return emptyList()
+    return saved.filter { it.token == primary.token && it.pin == primary.pin }.distinctBy { it.host }.take(3)
+}
 
 internal const val NAS_LISTENING = "nas-listening-enabled"
 
 internal fun Activity.resumeNasListening() {
     val prefs = alertPrefs()
     if (prefs.contains(NAS_LISTENING) && !prefs.getBoolean(NAS_LISTENING, false)) return
-    if (runCatching { alertVault().load().singleOrNull() }.getOrNull() == null) return
+    if (savedNasConnections().isEmpty()) return
     if (!prefs.contains(NAS_LISTENING)) {
         // Carry over existing pairings, including the previous explicit Stop state.
         val enabled = prefs.getString("status", null) != "Alerts are off."
@@ -84,7 +95,7 @@ internal fun TextToSpeech.offlineVoices(): List<Voice> =
 internal data class AlertConfig(val url: String, val key: String, val pin: String) {
     fun client(): OkHttpClient {
         val builder = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-            .callTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS)
         if (pin.isNotEmpty()) {
             val trust = object : X509TrustManager {
                 override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
@@ -104,6 +115,24 @@ internal data class AlertConfig(val url: String, val key: String, val pin: Strin
             builder.sslSocketFactory(ssl.socketFactory, trust).hostnameVerifier { name, _ -> name == host }
         }
         return builder.build()
+    }
+
+    fun stored(alternates: JSONArray?): List<Toon> {
+        val primary = Toon("nas", "NAS", url, pin, key, "")
+        if (pin.isEmpty() || alternates == null) return listOf(primary)
+        val allowed = (0 until minOf(alternates.length(), 4)).mapNotNull { index ->
+            val candidate = runCatching { alternates.getString(index).toHttpUrl() }.getOrNull()
+                ?: return@mapNotNull null
+            val ip = candidate.host.split('.').mapNotNull { it.toIntOrNull() }
+            val nasAddress = ip.size == 4 && (ip[0] == 10 || ip[0] == 192 && ip[1] == 168 ||
+                ip[0] == 172 && ip[1] in 16..31 || ip[0] == 100 && ip[1] in 64..127)
+            if (!nasAddress || !candidate.isHttps || candidate.port != 5001 ||
+                candidate.encodedPath != "/toonshift-home/" || candidate.username.isNotEmpty() ||
+                candidate.password.isNotEmpty() || candidate.query != null || candidate.fragment != null)
+                return@mapNotNull null
+            Toon("nas-alternate", "NAS", candidate.toString(), pin, key, "")
+        }
+        return (listOf(primary) + allowed).distinctBy { it.host }.take(3)
     }
 
     companion object {
@@ -187,21 +216,26 @@ class NasAlertService : Service() {
     }
 
     private fun listen() {
-        val saved = runCatching { alertVault().load().singleOrNull() }.getOrNull()
-        if (saved == null) { stopSelf(); return }
-        val config = AlertConfig(saved.host,saved.token,saved.pin)
-        val client = config.client()
-        val route = config.url.toHttpUrl().resolve("api/v1/phone/alerts") ?: return
+        var saved = savedNasConnections()
+        val primary = saved.firstOrNull() ?: run { stopSelf(); return }
+        var index = 0
+        val clients = mutableMapOf<String, OkHttpClient>()
+        val prefs = alertPrefs()
+        val receipts = RingReceipts(prefs)
         var failures = 0
         var previousNetwork = networkGeneration.get()
         while (!Thread.currentThread().isInterrupted) {
             networkWake.drainPermits()
             val network = networkGeneration.get()
             if (network != previousNetwork) {
-                client.connectionPool.evictAll()
+                clients.values.forEach { it.connectionPool.evictAll() }
                 failures = 0
                 previousNetwork = network
             }
+            val current = saved[index]
+            val config = AlertConfig(current.host,current.token,current.pin)
+            val client = clients.getOrPut(config.url) { config.client() }
+            val route = config.url.toHttpUrl().resolve("api/v1/phone/alerts") ?: return
             val request = Request.Builder().url(route).header("Authorization","Bearer ${config.key}").build()
             val call = client.newCall(request)
             alertCall.set(call)
@@ -213,9 +247,20 @@ class NasAlertService : Service() {
                     if (Thread.currentThread().isInterrupted) return
                     authRejected = response.code == 401
                     check(response.isSuccessful)
-                    alertPrefs().edit().putLong("last-check",System.currentTimeMillis()).apply()
                     val body = JSONObject(response.body?.string().orEmpty())
                     if (network != networkGeneration.get()) return@use
+                    prefs.edit().putLong("last-check",System.currentTimeMillis())
+                        .putString("last-reachable-address",config.url).apply()
+                    val advertised = body.optJSONArray("addresses")
+                    if (advertised != null && primary.pin.isNotBlank()) {
+                        val next = AlertConfig(primary.host,primary.token,primary.pin).stored(advertised)
+                        if (next != saved) {
+                            runCatching { alertVault().save(next) }.onSuccess {
+                                saved = next
+                                index = next.indexOfFirst { it.host == current.host }.coerceAtLeast(0)
+                            }
+                        }
+                    }
                     val alerts = body.getJSONArray("alerts")
                     val serverTime = body.getLong("server_time")
                     var cursor = alertPrefs().getLong("cursor",0)
@@ -225,28 +270,49 @@ class NasAlertService : Service() {
                         val id = alert.getLong("id")
                         val received = alert.getLong("received")
                         if (received < cursorTime || received == cursorTime && id <= cursor) continue
-                        if (serverTime - received in 0..120) {
-                            alertPrefs().edit().putLong("last-ring",System.currentTimeMillis()).apply()
-                            if (notificationIssue() == null) ring(alert)
-                            else break
+                        val window = alert.optLong("window_seconds",120L).coerceIn(1L,300L)
+                        if (serverTime - received in 0..window) {
+                            if (notificationIssue() != null) {
+                                receipts.record(id,received,"blocked")
+                                break
+                            }
+                            val outcome = ring(alert)
+                            receipts.record(id,received,outcome)
+                            if (outcome.startsWith("posted")) {
+                                prefs.edit().putLong("last-ring",System.currentTimeMillis()).apply()
+                            }
+                        } else {
+                            receipts.record(id,received,"expired")
                         }
                         cursor = id
                         cursorTime = received
                     }
                     alertPrefs().edit().putLong("cursor",cursor).putLong("cursor-time",cursorTime).apply()
                 }
+                if (network != networkGeneration.get()) continue
                 failures = 0
                 updateConnection(notificationIssue() ?: "Connected. Listening for home alerts.")
-            } catch (_: Exception) {
+                receipts.flush(client,config)
+            } catch (error: Exception) {
                 if (network != networkGeneration.get()) continue
                 failures = (failures + 1).coerceAtMost(5)
-                updateConnection(if (authRejected)
-                    "NAS rejected access. Retrying; check the pairing if this continues."
-                    else "NAS unavailable. Retrying automatically.")
+                val detail = when {
+                    authRejected -> "Pairing rejected"
+                    error is SSLHandshakeException -> "NAS certificate not trusted"
+                    error is UnknownHostException -> "NAS hostname not found"
+                    error is ConnectException -> "NAS address unreachable"
+                    error is SocketTimeoutException -> "NAS connection timed out"
+                    else -> "NAS request failed"
+                }
+                prefs.edit().putString("last-connection-error", detail)
+                    .putLong("last-connection-error-at", System.currentTimeMillis()).apply()
+                if (saved.size > 1) index = (index + 1) % saved.size
+                updateConnection("$detail. Retrying automatically.")
             } finally {
                 alertCall.compareAndSet(call, null)
             }
-            try { networkWake.tryAcquire(10L + 5L * failures, TimeUnit.SECONDS) }
+            val wait = if (failures == 0) 10L else if (failures < saved.size) 1L else (2L * failures).coerceAtMost(12L)
+            try { networkWake.tryAcquire(wait, TimeUnit.SECONDS) }
             catch (_: InterruptedException) { return }
         }
     }
@@ -259,10 +325,10 @@ class NasAlertService : Service() {
         return null
     }
 
-    private fun ring(alert: JSONObject) {
+    private fun ring(alert: JSONObject): String {
         val id = (alert.getLong("id") % 100000).toInt() + 20000
         val rule = alert.getString("rule")
-        if (rule !in setOf("electricity_high", "gas_high", "heat_away", "test_ring")) return
+        if (rule !in setOf("electricity_high", "gas_high", "heat_away", "test_ring")) return "not_posted"
         val greeting = alert.optString("greeting").takeUnless { it.isBlank() || it == "null" }
         val answer = PendingIntent.getActivity(this,id,Intent(this,NasAlertAnswerActivity::class.java)
             .putExtra("text",greeting).putExtra("notification",id),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -279,7 +345,15 @@ class NasAlertService : Service() {
             builder.addAction(Notification.Action.Builder(null,"Decline",decline).build())
                 .addAction(Notification.Action.Builder(null,"Answer",answer).build())
         }
-        manager.notify(id,builder.build().apply { flags = flags or Notification.FLAG_INSISTENT })
+        return runCatching {
+            manager.notify(id,builder.build().apply { flags = flags or Notification.FLAG_INSISTENT })
+            Thread.sleep(150)
+            when {
+                manager.activeNotifications.none { it.id == id } -> "not_posted"
+                manager.getNotificationChannel("nas-rings")?.sound == null -> "posted_silent"
+                else -> "posted"
+            }
+        }.getOrDefault("not_posted")
     }
 
     override fun onDestroy() {
@@ -293,6 +367,42 @@ class NasAlertService : Service() {
         prefs.edit().putString("status", if (prefs.getBoolean(NAS_LISTENING, false))
             "Listener restarting." else "Alerts are off.").apply()
         super.onDestroy()
+    }
+}
+
+private class RingReceipts(private val prefs: SharedPreferences) {
+    private val pending = ArrayDeque<JSONObject>().apply {
+        runCatching {
+            val saved = JSONArray(prefs.getString("pending-ring-receipts", "[]"))
+            for (index in 0 until saved.length()) add(saved.getJSONObject(index))
+        }
+    }
+
+    fun record(id: Long, received: Long, status: String) {
+        pending.removeAll { it.getLong("id") == id && it.getLong("received") == received }
+        pending.add(JSONObject().put("id",id).put("received",received).put("status",status))
+        while (pending.size > 40) pending.removeFirst()
+        save()
+    }
+
+    fun flush(client: OkHttpClient, config: AlertConfig) {
+        val endpoint = config.url.toHttpUrl().resolve("api/v1/phone/alerts/receipt") ?: return
+        val quick = client.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+        repeat(4) {
+            val receipt = pending.firstOrNull() ?: return
+            val request = Request.Builder().url(endpoint).header("Authorization","Bearer ${config.key}")
+                .post(receipt.toString().toRequestBody("application/json".toMediaType())).build()
+            val accepted = runCatching {
+                quick.newCall(request).execute().use { response -> response.isSuccessful || response.code == 404 }
+            }.getOrDefault(false)
+            if (!accepted) return
+            pending.removeFirst()
+            save()
+        }
+    }
+
+    private fun save() {
+        prefs.edit().putString("pending-ring-receipts", JSONArray(pending.toList()).toString()).apply()
     }
 }
 
@@ -806,7 +916,9 @@ class NasAlertAnswerActivity : Activity() {
         status.text = if (action == "reply") "Waiting for your NAS…" else "Checking the Toon…"
         Thread {
             val result = runCatching {
-                val saved = alertVault().load().single()
+                val connections = savedNasConnections()
+                val current = alertPrefs().getString("last-reachable-address",null)
+                val saved = connections.firstOrNull { it.host == current } ?: connections.first()
                 val config = AlertConfig(saved.host,saved.token,saved.pin)
                 val endpoint = requireNotNull(config.url.toHttpUrl().resolve("api/v1/phone/$action"))
                 val request = Request.Builder().url(endpoint).header("Authorization","Bearer ${config.key}")

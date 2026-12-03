@@ -65,12 +65,14 @@ class NasAlertsActivity : ComponentActivity() {
         val prefs = remember { alertPrefs() }
         val nl = Locale.getDefault().language == "nl"
         fun tr(en: String, dutch: String) = if (nl) dutch else en
-        var saved by remember { mutableStateOf(runCatching { alertVault().load().singleOrNull() }.getOrNull()) }
+        var saved by remember { mutableStateOf(savedNasConnections().firstOrNull()) }
         var pairing by remember { mutableStateOf("") }
         var address by remember { mutableStateOf(saved?.host.orEmpty()) }
         var mode by remember { mutableStateOf(prefs.getString("bliss-voice-mode","offline") ?: "offline") }
         var status by remember { mutableStateOf("") }
         var received by remember { mutableLongStateOf(0) }
+        var lastFailure by remember { mutableStateOf("") }
+        var activeAddress by remember { mutableStateOf("") }
         var connected by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf("") }
         var editConnection by remember { mutableStateOf(saved == null) }
@@ -89,6 +91,12 @@ class NasAlertsActivity : ComponentActivity() {
                     else -> state
                 }
                 received = prefs.getLong("last-ring",0)
+                activeAddress = prefs.getString("last-reachable-address",null).orEmpty()
+                val failureAt = prefs.getLong("last-connection-error-at",0)
+                lastFailure = if (failureAt > 0) {
+                    prefs.getString("last-connection-error","").orEmpty() + " · " +
+                        DateFormat.getDateTimeInstance().format(Date(failureAt))
+                } else ""
                 delay(1000)
             }
         }
@@ -99,14 +107,20 @@ class NasAlertsActivity : ComponentActivity() {
                     JSONObject().put("url",it.host).put("key",it.token).put("pin",it.pin).toString()
                 } ?: error("Missing pairing")
                 val config = AlertConfig.parse(data,address)
-                val next = Toon("nas","NAS",config.url,config.pin,config.key,"")
-                if (next != saved) {
-                    alertVault().save(listOf(next))
+                val existing = savedNasConnections()
+                val advertised = JSONObject(data).optJSONArray("addresses")
+                val known = advertised ?: org.json.JSONArray(existing.map { it.host })
+                val next = config.stored(known)
+                if (next != existing) {
+                    alertVault().save(next)
                     stopService(Intent(this,NasAlertService::class.java))
-                    prefs.edit().remove("cursor").remove("cursor-time").apply()
+                    if (config.key != saved?.token) {
+                        prefs.edit().remove("cursor").remove("cursor-time")
+                            .remove("pending-ring-receipts").remove("last-reachable-address").apply()
+                    }
                 }
-                saved = next
-                address = next.host
+                saved = next.first()
+                address = next.first().host
                 pairing = ""
                 editConnection = false
                 prefs.edit().putBoolean(NAS_LISTENING, true).apply()
@@ -132,8 +146,10 @@ class NasAlertsActivity : ComponentActivity() {
                             SectionHeading(tr("Connection","Verbinding"))
                             StatusPill(if (connected) tr("Connected","Verbonden") else tr("Offline","Offline"),connected)
                         }
-                        if (saved != null) Text(saved?.host.orEmpty(),style=MaterialTheme.typography.bodySmall)
+                        if (saved != null) Text(activeAddress.ifBlank { saved?.host.orEmpty() },style=MaterialTheme.typography.bodySmall)
                         Text(status,style=MaterialTheme.typography.bodyMedium)
+                        if (lastFailure.isNotBlank()) Text(tr("Last connection error: ","Laatste verbindingsfout: ") + lastFailure,
+                            style=MaterialTheme.typography.bodySmall)
                         if (received > 0) Text(tr("Last ring: ","Laatste oproep: ") + DateFormat.getDateTimeInstance().format(Date(received)),
                             style=MaterialTheme.typography.bodySmall)
                         if (editConnection) {

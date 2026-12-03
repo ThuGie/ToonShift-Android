@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContractTest {
+    @Test fun nasAlternateRoutesKeepTheExistingPinAndToken() {
+        val primary = "https://192.168.1.4:5001/toonshift-home/"
+        val alternate = "https://100.103.152.23:5001/toonshift-home/"
+        val pin = "f".repeat(64)
+        val key = "a".repeat(64)
+        val addresses = org.json.JSONArray(listOf(primary, alternate,
+            "https://203.0.113.1:5001/toonshift-home/", "https://100.103.152.23:5001/"))
+        val configs = AlertConfig(primary,key,pin).stored(addresses)
+        assertEquals(listOf(primary, alternate), configs.map { it.host })
+        assertTrue(configs.all { it.pin == pin && it.token == key })
+        assertEquals(listOf(primary), AlertConfig(primary,key,"").stored(addresses).map { it.host })
+    }
+
     @Test fun geminiWavUsesItsOwnRateAndChannelCount() {
         for ((rate, channels) in listOf(24000 to 1, 48000 to 2)) {
             val wave = java.nio.ByteBuffer.allocate(52).order(java.nio.ByteOrder.LITTLE_ENDIAN)
